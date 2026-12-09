@@ -10,7 +10,7 @@
 # Renders the chart with representative values, collects the -Darcadedb.* keys
 # and the arcadedb.* env var names,
 # and compares them with GlobalConfiguration of the JVM image (listed by
-# ci/ListConfigKeys.java, run with the image's own JDK and classpath). The native
+# ci/ListConfigKeys.java, run on a JDK image with the server image's jars). The native
 # image of the same version carries the same settings but no JVM, so a -native
 # tag is checked against its JVM counterpart.
 #
@@ -18,7 +18,8 @@
 # with the issue tracking it. An allowlisted key the image now knows fails the
 # check, so the list does not outlive the fix.
 #
-# Env: IMAGE_TAG (default: chart appVersion), IMAGE_REPO (default arcadedata/arcadedb).
+# Env: IMAGE_TAG (default: chart appVersion), IMAGE_REPO (default arcadedata/arcadedb),
+# JDK_IMAGE (default eclipse-temurin:25-jdk-alpine).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,6 +29,7 @@ IMAGE_REPO="${IMAGE_REPO:-arcadedata/arcadedb}"
 IMAGE_TAG="${IMAGE_TAG:-$(sed -nE 's/^appVersion:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' "$CHART_DIR/Chart.yaml")}"
 IMAGE_TAG="${IMAGE_TAG%-native}"
 IMAGE="$IMAGE_REPO:$IMAGE_TAG"
+JDK_IMAGE="${JDK_IMAGE:-eclipse-temurin:25-jdk-alpine}"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -73,9 +75,15 @@ render --set replicaCount=3 --set image.tag=26.10.2 \
 
 echo "Listing the settings of $IMAGE"
 docker pull -q "$IMAGE" >/dev/null
+# The server image ships a JRE from 26.12.1, which cannot run a .java source
+# file, so copy its jars out and run the lister on a JDK image.
+container="$(docker create "$IMAGE")"
+docker cp "$container:/home/arcadedb/lib" "$WORK/lib" >/dev/null
+docker rm "$container" >/dev/null
 docker run --rm \
   -v "$ROOT/ci/ListConfigKeys.java:/tmp/ListConfigKeys.java:ro" \
-  --entrypoint java "$IMAGE" -cp '/home/arcadedb/lib/*' /tmp/ListConfigKeys.java \
+  -v "$WORK/lib:/tmp/lib:ro" \
+  "$JDK_IMAGE" java -cp '/tmp/lib/*' /tmp/ListConfigKeys.java \
   | sed -n 's/^KEY //p' | sort -u >"$WORK/server-keys.txt"
 
 if [ ! -s "$WORK/server-keys.txt" ]; then

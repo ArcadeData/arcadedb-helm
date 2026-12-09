@@ -32,6 +32,10 @@ notes warn that it is ephemeral. Extra claims go under `volumeClaimTemplates`.
 `volumeClaimTemplates`. Back up your databases, delete the StatefulSet, then
 upgrade. See [Persistence](charts/arcadedb/README.md#persistence-1) for details.
 
+**Upgrading to 26.12.1:** databases can no longer be opened by an older server
+by default, and remote JMX is off. Read
+[Upgrading to 26.12.1](charts/arcadedb/README.md#upgrading-to-26121) first.
+
 ## Observability
 
 ArcadeDB 26.7.1+ exposes opt-in, behavior-preserving observability. All knobs
@@ -162,6 +166,8 @@ When a new ArcadeDB version is released:
    carries a temporary `with: { imageTag: latest, pullPolicy: Always }` override
    (`latest` tracks the upcoming release). Once the pinned image is published,
    **remove that override** so the PR job tests the pinned `appVersion` again.
+   The same applies to every other job without its own pinned tag, and to the
+   `config-keys` job (`IMAGE_TAG: latest`).
 4. The latest-image guard needs no change - it keeps watching the next cycle's
    rolling image.
 5. Leave the `integration-root-password-env` job in `.github/workflows/lint.yml`

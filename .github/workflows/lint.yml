@@ -41,6 +41,10 @@ jobs:
       - name: config-seed script against sample files
         run: make test-config-seed
 
+  # TEMPORARY: 26.12.1 is not on Docker Hub yet, so the jobs that would pull the
+  # appVersion image use `latest` (26.12.1-SNAPSHOT). Remove every `imageTag:
+  # latest*`, `pullPolicy: Always` and IMAGE_TAG override once it is published
+  # (README, release-bump checklist).
   config-keys:
     runs-on: ubuntu-24.04
     steps:
@@ -53,15 +57,22 @@ jobs:
           version: v4.1.4
 
       - name: Rendered -Darcadedb.* keys exist in the appVersion image
+        env:
+          IMAGE_TAG: latest
         run: make test-config-keys
 
   integration:
     uses: ./.github/workflows/integration-reusable.yml
+    with:
+      imageTag: latest
+      pullPolicy: Always
 
   integration-native:
     uses: ./.github/workflows/integration-reusable.yml
     with:
       flavor: native
+      imageTag: latest-native
+      pullPolicy: Always
 
   # HA on a pre-26.11.1 image with a user-supplied root password Secret and no
   # cluster token: the chart passes the password as the env var
@@ -92,6 +103,8 @@ jobs:
   integration-cluster-token:
     uses: ./.github/workflows/integration-reusable.yml
     with:
+      imageTag: latest
+      pullPolicy: Always
       rootPasswordSecret: arcadedb-root-password
       clusterTokenSecret: arcadedb-cluster-token
 
@@ -100,6 +113,8 @@ jobs:
   integration-single-node:
     uses: ./.github/workflows/integration-reusable.yml
     with:
+      imageTag: latest
+      pullPolicy: Always
       replicaCount: 1
 
   # Gremlin on a non-default port (issue #62): config-seed writes port: 8183 into
@@ -109,6 +124,8 @@ jobs:
   integration-gremlin-port:
     uses: ./.github/workflows/integration-reusable.yml
     with:
+      imageTag: latest
+      pullPolicy: Always
       replicaCount: 1
       gremlinPort: 8183
 
@@ -120,6 +137,8 @@ jobs:
   integration-gremlin-port-external:
     uses: ./.github/workflows/integration-reusable.yml
     with:
+      imageTag: latest
+      pullPolicy: Always
       replicaCount: 1
       gremlinPort: 8185
       gremlinPortRoute: external

@@ -73,7 +73,7 @@ at `arcadedb.logging.mountPath` and passes `-Djava.util.logging.config.file` poi
 |-------------------------------|----------------------------------------------------------------------------------------------|----------------------------------------------|
 | `arcadedb.logging.enabled`    | Ship `arcadedb-log.properties` from a ConfigMap. `false` leaves logging to the image         | `true`                                       |
 | `arcadedb.logging.mountPath`  | Directory the ConfigMap is mounted at. Must be outside `arcadedb.configDirectory`            | `/home/arcadedb/logging`                     |
-| `arcadedb.logging.properties` | Content of `arcadedb-log.properties` (java.util.logging format)                              | the file packaged with ArcadeDB 26.11.1      |
+| `arcadedb.logging.properties` | Content of `arcadedb-log.properties` (java.util.logging format)                              | the file packaged with ArcadeDB 26.12.1      |
 
 `${arcadedb.server.logsDirectory}` in `java.util.logging.FileHandler.pattern` resolves to `arcadedb.logsDirectory`. An
 `-Djava.util.logging.config.file` in `arcadedb.extraCommands` still takes precedence, since it comes later on the
@@ -573,6 +573,24 @@ volume, since the root filesystem is read-only:
 The directory must be outside `arcadedb.databaseDirectory`, where the server would open it as a database; rendering
 fails otherwise. Backups on a PVC still live in the same cluster and storage as the data: copy them elsewhere for disaster recovery.
 
+### Upgrading to 26.12.1
+
+Server changes that affect an existing release:
+
+- **No rollback by default.** A database opened read-write by 26.12.1 is labelled with a newer format that ArcadeDB
+  26.8.1 to 26.11.x refuse to open. Back up before upgrading. To stay able to roll back, add
+  `-Darcadedb.serializer.fixedWidthFloatArrays=false` to `arcadedb.extraCommands` (keeping its other entries) in
+  the same `helm upgrade`; setting it after the first start does not remove the label.
+- **Remote JMX is off.** Earlier images opened it without authentication on ports 9999 and 9998. To open it again,
+  set `ARCADEDB_JMX` in `arcadedb.extraEnvironment`, with authentication and SSL on (JVM flavor only).
+- **No JDK tools in the image.** The JVM image ships a JRE: `jcmd`, `jstack` and `jmap` are gone.
+- **The JVM exits on `OutOfMemoryError`**, so Kubernetes restarts the container instead of leaving a half-alive node
+  (JVM flavor only; setting `JAVA_OPTS_SCRIPT` replaces this default).
+- **Local file imports need root.** `IMPORT DATABASE` and `LOAD CSV` refuse local paths to non-root users unless
+  `arcadedb.server.security.importAllowedLocalPaths` lists the directory.
+- **Leader hand-off on shutdown.** An HA leader now transfers leadership before stopping. The default timeouts fit
+  in the Pod's 30 s termination grace period.
+
 ### Upgrading from 26.10.2 or earlier
 
 Charts from the volumes refactor (#19) up to 26.10.2 ignored `persistence.*` and kept databases, config and Raft
@@ -620,7 +638,7 @@ top-level `port:` of `gremlin-server.yaml` on every start (see [arcadedb.plugins
 `arcadedb-log.properties` from a ConfigMap (see `arcadedb.logging`). The container uses `securityContext`, so
 it runs as the ArcadeDB user, and it runs after `config-chown` when that one is enabled.
 
-The native image (`image.flavor=native`) has no shell, so there `config-seed` runs the JVM image of the same
+Native images before 26.12.1 have no shell, so with `image.flavor=native` `config-seed` runs the JVM image of the same
 version instead: same registry and repository, the server tag without its `-native` suffix (`26.10.2-native`
 becomes `26.10.2`, `latest-native` becomes `latest`). Both images ship the same `config/` and run as 1000:1000.
 This costs one more image pull per node. When `image.tag` does not end in `-native`, the JVM tag cannot be
