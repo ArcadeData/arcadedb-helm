@@ -4,6 +4,18 @@ entries:
   - annotations:
       artifacthub.io/repositoryID: fb85acb7-fb5b-4572-b44b-374a2b52658d
     apiVersion: v2
+    appVersion: 26.12.1
+    created: "2026-12-09T08:04:52.860478928Z"
+    description: 'A Helm chart for ArcadeDB '
+    digest: a4081d9386f0a22953ef4a1a68ca29ec97e939f4666168db9bcaef24db5a909b
+    name: arcadedb
+    type: application
+    urls:
+    - https://github.com/ArcadeData/arcadedb-helm/releases/download/arcadedb-26.12.1/arcadedb-26.12.1.tgz
+    version: 26.12.1
+  - annotations:
+      artifacthub.io/repositoryID: fb85acb7-fb5b-4572-b44b-374a2b52658d
+    apiVersion: v2
     appVersion: 26.11.1
     created: "2026-11-05T10:32:01.489702997Z"
     description: 'A Helm chart for ArcadeDB '
@@ -133,4 +145,4 @@ entries:
     urls:
     - https://github.com/ArcadeData/arcadedb-helm/releases/download/arcadedb-26.4.2/arcadedb-26.4.2.tgz
     version: 26.4.2
-generated: "2026-11-05T10:32:01.489748852Z"
+generated: "2026-12-09T08:04:52.8605289Z"
