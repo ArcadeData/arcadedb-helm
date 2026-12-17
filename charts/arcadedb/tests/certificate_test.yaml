@@ -82,6 +82,31 @@ tests:
           path: spec.keystores.pkcs12.passwordSecretRef.key
           value: rootPassword
 
+  - it: covers the pods beyond ha.initialReplicas (#81)
+    set:
+      tls.enabled: true
+      tls.certManager.enabled: true
+      tls.certManager.issuerRef.name: arcadedb-issuer
+      replicaCount: 5
+      arcadedb.ha.initialReplicas: 3
+    asserts:
+      - contains:
+          path: spec.dnsNames
+          content: test-arcadedb-4.test-arcadedb.default.svc.cluster.local
+
+  - it: covers every pod the autoscaler can create (#81)
+    set:
+      tls.enabled: true
+      tls.certManager.enabled: true
+      tls.certManager.issuerRef.name: arcadedb-issuer
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 3
+      autoscaling.maxReplicas: 5
+    asserts:
+      - contains:
+          path: spec.dnsNames
+          content: test-arcadedb-4.test-arcadedb.default.svc.cluster.local
+
   - it: includes an extra DNS name in the cert-manager Certificate
     set:
       tls:

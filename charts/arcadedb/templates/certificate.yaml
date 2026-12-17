@@ -18,7 +18,7 @@ spec:
     - {{ $svc }}.{{ $.Release.Namespace }}.svc
     - {{ $svc }}.{{ $.Release.Namespace }}.svc.cluster.local
     {{- end }}
-    {{- range $n := split "," (include "arcadedb.nodehosts" .) }}
+    {{- range $n := split "," (include "arcadedb.allhosts" .) }}
     - {{ $n }}
     {{- end }}
     {{- with .Values.tls.certManager.extraDnsNames }}

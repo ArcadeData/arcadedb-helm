@@ -6,6 +6,8 @@
 {{- /* defaulted: helm upgrade --reuse-values from an older release lacks the key */ -}}
 {{- $credentialsDir := trimSuffix "/" (.Values.arcadedb.credentials.mountPath | default "/etc/arcadedb/secrets") -}}
 {{- $storage := include "arcadedb.persistence.plan" . | fromJson -}}
+{{- $leaveOnScaleDown := include "arcadedb.ha.leaveOnScaleDown" . -}}
+{{- $scaleTokenDir := "/var/run/secrets/arcadedb-scale" -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -45,6 +47,10 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "arcadedb.serviceAccountName" . }}
+      {{- /* 150 s: the server may spend 90 s on the membership change and 10 s handing off leadership. */}}
+      {{- with .Values.terminationGracePeriodSeconds | default (ternary 150 nil (not (empty $leaveOnScaleDown))) }}
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
       {{- with .Values.podSecurityContext }}
       securityContext:
         {{- toYaml . | nindent 8 }}
@@ -141,6 +147,21 @@ spec:
             {{- include "arcadedb.plugin.parameters" . | nindent 12 }}
             {{- include "arcadedb.observability.args" . | nindent 12 }}
             {{- include "arcadedb.tls.parameters" . | nindent 12 }}
+          {{- if $leaveOnScaleDown }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - |
+{{ .Files.Get "files/scale-down-leave.sh" | trim | indent 20 }}
+                  - scale-down-leave
+                  - /apis/apps/v1/namespaces/{{ .Release.Namespace }}/statefulsets/{{ include "arcadedb.fullname" . }}/scale
+                  - {{ .Values.service.http.port | quote }}
+                  - {{ $credentialsDir }}
+                  - {{ $scaleTokenDir }}
+          {{- end }}
           {{- with .Values.livenessProbe }}
           livenessProbe:
             {{- toYaml . | nindent 12 }}
@@ -179,6 +200,11 @@ spec:
             {{- if $passwordFromFile }}
             - name: arcadedb-credentials
               mountPath: {{ $credentialsDir }}
+              readOnly: true
+            {{- end }}
+            {{- if $leaveOnScaleDown }}
+            - name: arcadedb-scale-token
+              mountPath: {{ $scaleTokenDir }}
               readOnly: true
             {{- end }}
             {{- with (include "arcadedb.backups.mount" . | fromYaml) }}
@@ -289,6 +315,20 @@ spec:
                     - key: {{ $clusterTokenSecret.key }}
                       path: clusterToken
               {{- end }}
+        {{- end }}
+        {{- if $leaveOnScaleDown }}
+        - name: arcadedb-scale-token
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
         {{- end }}
         {{- with $storage.volumes }}
           {{- toYaml . | nindent 8 }}

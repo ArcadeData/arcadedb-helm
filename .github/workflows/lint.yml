@@ -41,6 +41,9 @@ jobs:
       - name: config-seed script against sample files
         run: make test-config-seed
 
+      - name: scale-down preStop script against stub commands
+        run: make test-scale-down-leave
+
   config-keys:
     runs-on: ubuntu-24.04
     steps:
@@ -97,6 +100,22 @@ jobs:
     with:
       rootPasswordSecret: arcadedb-root-password
       clusterTokenSecret: arcadedb-cluster-token
+
+  # Scaling a running HA release up and down under write load (issue #81): no pod
+  # restarts on scale-up, and removed pods leave the Raft group.
+  integration-scale:
+    uses: ./.github/workflows/integration-reusable.yml
+    with:
+      scaleTest: true
+
+  # The same with a user-supplied root password Secret and no cluster token: the
+  # preStop hook then authenticates with the root password instead of the token.
+  integration-scale-root-password:
+    uses: ./.github/workflows/integration-reusable.yml
+    with:
+      rootPasswordSecret: arcadedb-root-password
+      rootPasswordFrom: file
+      scaleTest: true
 
   # A single node (issue #56): no HA, so the chart mounts the root password file
   # only, with no cluster token. The suite skips its Raft phases.

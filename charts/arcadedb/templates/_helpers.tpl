@@ -97,22 +97,60 @@ Image tag: image.tag when set, else the chart appVersion, suffixed with
 {{- end }}
 
 {{/*
-Create a comma-separated list of StatefulSet pod FQDNs (no ports).
-When HPA is enabled, the list is sized to autoscaling.maxReplicas so that
-KubernetesAutoJoin can resolve any pod ordinal up to the maximum scale.
+Comma-separated FQDNs (no ports) of the first .count StatefulSet pods.
+Call with (dict "root" $ "count" N).
 */}}
-{{- define "arcadedb.nodehosts" -}}
-{{- $replicas := int .Values.replicaCount -}}
-{{- if and .Values.autoscaling.enabled (gt (int .Values.autoscaling.maxReplicas) $replicas) -}}
-  {{- $replicas = int .Values.autoscaling.maxReplicas -}}
-{{- end -}}
+{{- define "_arcadedb.podhosts" -}}
 {{- $names := list -}}
-{{- $fullname := (include "arcadedb.fullname" .) -}}
-{{- $k8sSuffix := (include "arcadedb.k8sSuffix" .) -}}
-{{- range $i, $_ := until $replicas }}
+{{- $fullname := (include "arcadedb.fullname" .root) -}}
+{{- $k8sSuffix := (include "arcadedb.k8sSuffix" .root) -}}
+{{- range $i, $_ := until (int .count) }}
 {{- $names = append $names (printf "%s-%d%s" $fullname $i $k8sSuffix) }}
 {{- end }}
 {{- join "," $names -}}
+{{- end }}
+
+{{/*
+Size of the HA server list: arcadedb.ha.initialReplicas, else the number of pods the
+release starts with. Every listed peer is a voter when the cluster first forms, so a
+peer that does not exist yet (autoscaling.maxReplicas) would cost fault tolerance; pods
+beyond the list join by themselves (arcadedb.ha.k8s) (#81).
+*/}}
+{{- define "arcadedb.ha.initialReplicas" -}}
+{{- $default := .Values.replicaCount -}}
+{{- if .Values.autoscaling.enabled -}}
+  {{- $default = .Values.autoscaling.minReplicas -}}
+{{- end -}}
+{{- int (.Values.arcadedb.ha.initialReplicas | default $default) -}}
+{{- end }}
+
+{{/*
+FQDNs of the pods in the HA server list.
+*/}}
+{{- define "arcadedb.nodehosts" -}}
+{{- include "_arcadedb.podhosts" (dict "root" . "count" (include "arcadedb.ha.initialReplicas" .)) -}}
+{{- end }}
+
+{{/*
+FQDNs of every pod the release can create, for the TLS certificate.
+*/}}
+{{- define "arcadedb.allhosts" -}}
+{{- $count := max (int .Values.replicaCount) (int (include "arcadedb.ha.initialReplicas" .)) -}}
+{{- if .Values.autoscaling.enabled -}}
+  {{- $count = max $count (int .Values.autoscaling.maxReplicas) -}}
+{{- end -}}
+{{- include "_arcadedb.podhosts" (dict "root" . "count" $count) -}}
+{{- end }}
+
+{{/*
+Non-empty when the pods leave the Raft group on scale-down (#81): HA, not disabled, and
+an image with a shell to run the preStop script. A missing key (helm upgrade
+--reuse-values from an older chart) counts as enabled.
+*/}}
+{{- define "arcadedb.ha.leaveOnScaleDown" -}}
+{{- if and (include "arcadedb.ha.enabled" .) (not (include "arcadedb.native" .)) (ne (toString .Values.arcadedb.ha.leaveOnScaleDown) "false") -}}
+true
+{{- end -}}
 {{- end }}
 
 {{/*

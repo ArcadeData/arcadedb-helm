@@ -613,16 +613,6 @@ else
   echo "    Write via follower reached the leader."
 fi
 
-# Two more phases, helm-upgrade scale-up 3->5 and snapshot-install recovery (once
-# numbered 9 and 10, before phases 9 and 10 above took those numbers), were planned
-# but discarded after CI proved the scenarios are not supported by the current
-# ArcadeDB image: a `helm upgrade --set replicaCount=5` rolling-restarts
-# all StatefulSet pods AND adds two with a serverList of 5 entries, but Raft
-# does not auto-vote in the new peers (the support email confirms this requires
-# an explicit POST /api/v1/cluster/peer call from the leader). The cluster ends
-# up unable to re-form quorum after the rolling restart. The snapshot-install
-# phase depended on the post-scale-up cluster, so it was dropped with the scale-up.
-# See docs/superpowers/specs/2026-05-09-ha-integration-tests-design.md for the
-# updated rationale.
+# Scaling up and down is covered by ci/integration-test-scale.sh (issue #81).
 
 echo "==> All checks passed."

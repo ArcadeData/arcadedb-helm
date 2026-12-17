@@ -42,6 +42,12 @@ on:
           the suite then skips its Raft phases.
         type: number
         default: 3
+      scaleTest:
+        description: >-
+          Run the scaling suite (make test-integration-scale, issue #81) after the
+          main one. Needs replicaCount 3 and the jvm flavor.
+        type: boolean
+        default: false
       gremlinPort:
         description: >-
           0 = Gremlin off. Otherwise install with the Gremlin plugin on this port,
@@ -67,7 +73,7 @@ permissions:
 jobs:
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.scaleTest && 45 || 20 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -154,6 +160,14 @@ jobs:
               --set "arcadedb.plugins.gremlin.${GREMLIN_ROUTE_KEY}=true"
             )
           fi
+          SCALE_ARGS=()
+          if [[ "${{ inputs.scaleTest }}" == "true" ]]; then
+            # Five pods with the image's default 2 GB heap do not fit the runner.
+            SCALE_ARGS+=(
+              --set-string 'arcadedb.extraEnvironment[0].name=ARCADEDB_OPTS_MEMORY'
+              --set-string 'arcadedb.extraEnvironment[0].value=-Xms256M -Xmx640M'
+            )
+          fi
           helm install test-arcadedb charts/arcadedb/ \
             --set replicaCount=${{ inputs.replicaCount }} \
             --set arcadedb.defaultDatabases="" \
@@ -162,6 +176,7 @@ jobs:
             --set image.flavor="${{ inputs.flavor }}" \
             "${CREDENTIALS_ARGS[@]}" \
             "${GREMLIN_ARGS[@]}" \
+            "${SCALE_ARGS[@]}" \
             --timeout 5m \
             --wait
 
@@ -175,6 +190,10 @@ jobs:
           CLUSTER_TOKEN_KEY: ${{ inputs.clusterTokenSecret != '' && 'clusterToken' || '' }}
           REPLICAS: ${{ inputs.replicaCount }}
         run: make test-integration
+
+      - name: Run scaling tests
+        if: inputs.scaleTest
+        run: make test-integration-scale
 
       - name: Run Gremlin port tests
         if: inputs.gremlinPort != 0 && inputs.gremlinPortRoute == 'write'
