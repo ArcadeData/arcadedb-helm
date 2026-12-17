@@ -39,6 +39,8 @@ exec "$@"
 STUB
 chmod +x "$WORK"/bin/*
 export STUB_DIR="$WORK"
+# Functions, because busybox sh can prefer its own wget and timeout applets over PATH.
+STUBS='wget() { "$STUB_DIR/bin/wget" "$@"; }; timeout() { "$STUB_DIR/bin/timeout" "$@"; }'
 
 scale_response() {   # scale_response <spec json>
   printf 'HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\n  "kind": "Scale",\n  "metadata": {"name": "r", "managedFields": [{"f:spec": {"f:replicas": {}}}]},\n  "spec": %s,\n  "status": {"replicas": 5, "selector": "a=b"}\n}' "$1"
@@ -52,7 +54,8 @@ run() {   # run <case> <hostname> <credentials dir>
   rm -f "$WORK/wget.args" "$WORK/openssl.in" "$WORK/openssl.args"
   PATH="$WORK/bin:$PATH" HOSTNAME="$2" rootPassword='p:w d' \
     KUBERNETES_SERVICE_HOST=10.96.0.1 KUBERNETES_SERVICE_PORT=443 \
-    $SH -c "$(cat "$SCRIPT")" scale-down-leave /apis/x/scale 2480 "$3" "$WORK/api" \
+    $SH -c "$STUBS
+$(cat "$SCRIPT")" scale-down-leave /apis/x/scale 2480 "$3" "$WORK/api" \
     > "$WORK/out.log" 2>&1 || fail "exited non-zero: $(cat "$WORK/out.log")"
 }
 left()   { [ -f "$WORK/wget.args" ] || fail "did not leave: $(cat "$WORK/out.log")"; }
