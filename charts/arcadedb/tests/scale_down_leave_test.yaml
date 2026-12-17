@@ -1,0 +1,166 @@
+suite: Leave the Raft group on scale-down (#81)
+release:
+  name: test
+  namespace: default
+tests:
+  - it: HA pods run the leave script in preStop, with the scale path, HTTP port and credentials directory
+    templates:
+      - statefulset.yaml
+    set:
+      replicaCount: 3
+    asserts:
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command[0]", value: sh }
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command[1]", value: -c }
+      - matchRegex: { path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command[2]", pattern: "api/v1/cluster/leave" }
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command[3]", value: scale-down-leave }
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command[4]
+          value: /apis/apps/v1/namespaces/default/statefulsets/test-arcadedb/scale
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command[5]", value: "2480" }
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command[6]", value: /etc/arcadedb/secrets }
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.exec.command[7]", value: /var/run/secrets/arcadedb-scale }
+
+  - it: HA pods get the time a membership change can take before SIGKILL
+    templates:
+      - statefulset.yaml
+    set:
+      replicaCount: 3
+    asserts:
+      - equal: { path: spec.template.spec.terminationGracePeriodSeconds, value: 150 }
+
+  - it: HA pods mount a dedicated API token without automounting the ServiceAccount's
+    templates:
+      - statefulset.yaml
+    set:
+      replicaCount: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: arcadedb-scale-token, mountPath: /var/run/secrets/arcadedb-scale, readOnly: true }
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: arcadedb-scale-token
+            projected:
+              defaultMode: 288
+              sources:
+                - serviceAccountToken:
+                    path: token
+                    expirationSeconds: 3600
+                - configMap:
+                    name: kube-root-ca.crt
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+
+  - it: a Role grants only reading the scale of this StatefulSet
+    templates:
+      - scale-down-rbac.yaml
+    set:
+      replicaCount: 3
+    documentIndex: 0
+    asserts:
+      - isKind: { of: Role }
+      - equal: { path: metadata.name, value: test-arcadedb-scale }
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [apps]
+              resources: [statefulsets/scale]
+              resourceNames: [test-arcadedb]
+              verbs: [get]
+
+  - it: the Role is bound to the pods' ServiceAccount
+    templates:
+      - scale-down-rbac.yaml
+    set:
+      replicaCount: 3
+      serviceAccount.create: false
+      serviceAccount.name: my-sa
+    documentIndex: 1
+    asserts:
+      - isKind: { of: RoleBinding }
+      - equal: { path: roleRef.name, value: test-arcadedb-scale }
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: my-sa
+              namespace: default
+
+  - it: autoscaling gets the hook too
+    templates:
+      - statefulset.yaml
+    set:
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 3
+      autoscaling.maxReplicas: 5
+    asserts:
+      - exists: { path: "spec.template.spec.containers[0].lifecycle.preStop" }
+
+  - it: a release upgraded with --reuse-values from a chart without the key gets the hook
+    templates:
+      - statefulset.yaml
+    set:
+      replicaCount: 3
+      arcadedb.ha.leaveOnScaleDown: null
+    asserts:
+      - exists: { path: "spec.template.spec.containers[0].lifecycle.preStop" }
+
+  - it: a single node has no hook, token or grace period
+    templates:
+      - statefulset.yaml
+    asserts: &absent
+      - notExists: { path: "spec.template.spec.containers[0].lifecycle" }
+      - notExists: { path: spec.template.spec.terminationGracePeriodSeconds }
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: arcadedb-scale-token, mountPath: /var/run/secrets/arcadedb-scale, readOnly: true }
+
+  - it: leaveOnScaleDown=false renders no hook
+    templates:
+      - statefulset.yaml
+    set:
+      replicaCount: 3
+      arcadedb.ha.leaveOnScaleDown: false
+    asserts: *absent
+
+  - it: the native image has no shell, so no hook
+    templates:
+      - statefulset.yaml
+    set:
+      replicaCount: 3
+      image.flavor: native
+    asserts: *absent
+
+  - it: a single node gets no RBAC
+    templates:
+      - scale-down-rbac.yaml
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: leaveOnScaleDown=false gets no RBAC
+    templates:
+      - scale-down-rbac.yaml
+    set:
+      replicaCount: 3
+      arcadedb.ha.leaveOnScaleDown: false
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: terminationGracePeriodSeconds overrides the default
+    templates:
+      - statefulset.yaml
+    set:
+      replicaCount: 3
+      terminationGracePeriodSeconds: 300
+    asserts:
+      - equal: { path: spec.template.spec.terminationGracePeriodSeconds, value: 300 }
+
+  - it: terminationGracePeriodSeconds applies to a single node when set
+    templates:
+      - statefulset.yaml
+    set:
+      terminationGracePeriodSeconds: 60
+    asserts:
+      - equal: { path: spec.template.spec.terminationGracePeriodSeconds, value: 60 }

@@ -46,6 +46,15 @@ jobs:
       gremlinPort: 8185
       gremlinPortRoute: external
 
+  # Scaling up and down (issue #81) relies on the server's auto-join and on
+  # POST /api/v1/cluster/leave.
+  integration-latest-scale:
+    uses: ./.github/workflows/integration-reusable.yml
+    with:
+      imageTag: latest
+      pullPolicy: Always
+      scaleTest: true
+
   config-keys-latest:
     runs-on: ubuntu-24.04
     steps:

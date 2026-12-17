@@ -40,6 +40,7 @@ The command removes all the Kubernetes components associated with the chart and 
 | `podSecurityContext`  | Pod-level security context. UID/GID 1000 matches the arcadedb user in the Docker image.             | `{runAsNonRoot: true, fsGroup: 1000}`                                                       |
 | `replicaCount`        | Number of replicas. Values greater than 1 enable Raft HA automatically.                             | `1`                                                                                        |
 | `securityContext`     | Container-level security context.                                                                   | `{runAsUser: 1000, runAsGroup: 1000, allowPrivilegeEscalation: false, capabilities.drop: [ALL]}` |
+| `terminationGracePeriodSeconds` | Time a pod gets to stop before it is killed. `null` = 150 with `arcadedb.ha.leaveOnScaleDown` on an HA release, else the Kubernetes default (30). | `null` |
 | `statefulSetAnnotations` | Annotations added to the StatefulSet.                                                             | `{}`                                                                                       |
 | `statefulSetLabels`   | Labels added to the StatefulSet.                                                                   | `{}`                                                                                       |
 
@@ -60,6 +61,39 @@ The command removes all the Kubernetes components associated with the chart and 
 | `arcadedb.consoleWorkingDirectory`     | Writable working directory for interactive tools (console)        | `/tmp`                                   |
 | `arcadedb.tmpDirectory`               | Writable dir for the PID file and `XDG_CACHE_HOME` (`""` = image defaults) | `/tmp`                         |
 | `arcadedb.ha.raftStorageDirectory`     | Parent directory for per-node Raft storage                        | `/home/arcadedb/raft`                    |
+| `arcadedb.ha.initialReplicas` | Number of pods in the HA server list. `null` = `replicaCount`, or `autoscaling.minReplicas` with autoscaling. See [Scaling an HA release](#scaling-an-ha-release). | `null` |
+| `arcadedb.ha.leaveOnScaleDown` | Remove a pod from the Raft group when the StatefulSet is scaled below it, through a `preStop` hook. Creates a Role that can only read this StatefulSet's scale. Not available with `image.flavor=native`. | `true` |
+
+### Scaling an HA release
+
+These steps apply to a release that already runs with HA (`replicaCount > 1` or autoscaling) on the JVM image.
+
+**Scaling up.** New pods join the Raft group by themselves. The HA server list is part of the pod command, so a change to it
+restarts every pod. To scale without that, keep the list at the size the cluster was installed with:
+
+```bash
+helm upgrade my-arcadedb arcadedb/arcadedb --reuse-values \
+  --set replicaCount=5 --set arcadedb.ha.initialReplicas=3
+```
+
+Do not set `arcadedb.ha.initialReplicas` above the number of pods a new cluster starts with. Every listed peer is a voter from
+the moment the cluster forms, so 3 running pods with 5 listed peers cannot lose a single pod. The server reports pods beyond the
+list with the `peers-not-in-server-list` alert in `GET /api/v1/cluster`; here it is expected.
+
+**Scaling down.** A pod that is being removed leaves the Raft group in its `preStop` hook, after handing leadership over if it is
+the leader. The hook compares the pod's ordinal with the StatefulSet's replica count, so a rolling update, a node drain, a pod
+deletion, `helm uninstall` and scaling to zero keep the pod a member. If the hook cannot read the replica count, the pod stays a
+member too.
+
+Remove the peer by hand when the hook did not run: pods created by a chart version without it, `image.flavor=native`,
+`arcadedb.ha.leaveOnScaleDown=false`, or a pod that was killed or lost with its node. Find its id in `GET /api/v1/cluster`, then:
+
+```bash
+curl -u root:$PASSWORD -X DELETE http://localhost:2480/api/v1/cluster/peer/<peerId>
+```
+
+Releases that ran with autoscaling on an older chart version may still count `maxReplicas` voters. Remove the peers that have no
+pod the same way.
 
 ### arcadedb.logging
 
@@ -282,7 +316,7 @@ mounts the claim.
 | Name                         | Description                                                                                          | Value  |
 |------------------------------|------------------------------------------------------------------------------------------------------|--------|
 | `serviceAccount.create`      | Specifies whether a service account should be created                                                 | `true`  |
-| `serviceAccount.automount`   | Mount the ServiceAccount token into pods. ArcadeDB does not call the Kubernetes API - keep false.   | `false` |
+| `serviceAccount.automount`   | Mount the ServiceAccount token into pods. Not needed, keep `false`: the scale-down hook (`arcadedb.ha.leaveOnScaleDown`) mounts its own token. | `false` |
 | `serviceAccount.annotations` | Annotations to add to the service account                                                             | `{}`    |
 | `serviceAccount.name`        | The name of the service account to use.                                                               | `""`   |
 
@@ -392,7 +426,7 @@ This section is for setting up autoscaling more information can be found here: h
 
 | Name                                         | Description                                                                                              | Value   |
 |----------------------------------------------|----------------------------------------------------------------------------------------------------------|---------|
-| `autoscaling.enabled`                        | Enable HorizontalPodAutoscaler. Server list is pre-sized to maxReplicas for KubernetesAutoJoin.         | `false` |
+| `autoscaling.enabled`                        | Enable HorizontalPodAutoscaler. The HA server list holds `minReplicas` pods (see `arcadedb.ha.initialReplicas`); added pods join by themselves. | `false` |
 | `autoscaling.minReplicas`                    | Minimum replicas. Must satisfy Raft quorum: >= floor(maxReplicas/2)+1.                                   | `1`     |
 | `autoscaling.maxReplicas`                    | Maximum replicas. Chart enforces quorum guard at render time.                                            | `5`     |
 | `autoscaling.targetCPUUtilizationPercentage` |                                                                                                          | `80`    |

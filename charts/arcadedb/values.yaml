@@ -102,6 +102,17 @@ arcadedb:
     ## when persistence.raft.enabled, else an emptyDir). Only used when HA is
     ## active (replicaCount > 1 or autoscaling enabled).
     raftStorageDirectory: "/home/arcadedb/raft"
+    ## @param arcadedb.ha.initialReplicas Number of pods in the HA server list (null = replicaCount,
+    ## or autoscaling.minReplicas with autoscaling). Every listed peer is a voter when the cluster
+    ## first forms, so never set it above the number of pods the release starts with; pods beyond it
+    ## join by themselves. Changing the list restarts every pod: to scale with helm upgrade without
+    ## that, keep this at the size the cluster was installed with.
+    initialReplicas: null
+    ## @param arcadedb.ha.leaveOnScaleDown Remove a pod from the Raft group when the StatefulSet is
+    ## scaled below it, through a preStop hook. Without it a removed pod stays a voter until
+    ## DELETE /api/v1/cluster/peer/{id}. Creates a Role that can only read this StatefulSet's scale.
+    ## Not available with image.flavor=native (no shell to run the hook).
+    leaveOnScaleDown: true
 
   ## @section arcadedb.credentials
   credentials:
@@ -213,7 +224,7 @@ serviceAccount:
   ## @param serviceAccount.create Create a ServiceAccount
   create: true
   ## @param serviceAccount.automount Mount the ServiceAccount token into pods.
-  ## ArcadeDB does not call the Kubernetes API - keep false.
+  ## Not needed, keep false: the scale-down hook (arcadedb.ha.leaveOnScaleDown) mounts its own token.
   automount: false
   ## @param serviceAccount.annotations Annotations for the ServiceAccount
   annotations: {}
@@ -224,6 +235,10 @@ serviceAccount:
 podAnnotations: {}
 ## @param podLabels Labels added to every pod
 podLabels: {}
+
+## @param terminationGracePeriodSeconds Time a pod gets to stop before it is killed.
+## null = 150 with arcadedb.ha.leaveOnScaleDown on an HA release, else the Kubernetes default (30).
+terminationGracePeriodSeconds: null
 
 ## @param podSecurityContext Pod-level security context.
 ## UID/GID 1000 matches the 'arcadedb' user created in the Docker image.
@@ -385,8 +400,8 @@ readinessProbe:
 ## @section autoscaling
 autoscaling:
   ## @param autoscaling.enabled Enable HorizontalPodAutoscaler.
-  ## When enabled, the HA server list is pre-sized to maxReplicas so KubernetesAutoJoin
-  ## can add pods dynamically. minReplicas must satisfy Raft quorum: >= floor(maxReplicas/2)+1.
+  ## The HA server list holds minReplicas pods (see arcadedb.ha.initialReplicas); the pods the
+  ## autoscaler adds join by themselves. minReplicas must satisfy Raft quorum: >= floor(maxReplicas/2)+1.
   enabled: false
   ## @param autoscaling.minReplicas Minimum replicas. Must satisfy Raft quorum when HA is active.
   minReplicas: 1

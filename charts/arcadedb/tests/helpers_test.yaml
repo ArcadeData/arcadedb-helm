@@ -37,16 +37,37 @@ tests:
           path: spec.template.spec.containers[0].command
           content: "-Darcadedb.ha.serverList=test-arcadedb-0.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-1.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-2.test-arcadedb.default.svc.cluster.local:2434:2480"
 
-  - it: arcadedb.nodenames sizes to autoscaling.maxReplicas when HPA enabled and larger than replicaCount
+  - it: arcadedb.nodenames sizes to autoscaling.minReplicas when HPA enabled (#81)
     set:
-      replicaCount: 3
+      replicaCount: 1
       autoscaling.enabled: true
       autoscaling.minReplicas: 3
       autoscaling.maxReplicas: 5
     asserts:
       - contains:
           path: spec.template.spec.containers[0].command
-          content: "-Darcadedb.ha.serverList=test-arcadedb-0.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-1.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-2.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-3.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-4.test-arcadedb.default.svc.cluster.local:2434:2480"
+          content: "-Darcadedb.ha.serverList=test-arcadedb-0.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-1.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-2.test-arcadedb.default.svc.cluster.local:2434:2480"
+
+  - it: arcadedb.nodenames keeps ha.initialReplicas when replicaCount grows (#81)
+    set:
+      replicaCount: 5
+      arcadedb.ha.initialReplicas: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: "-Darcadedb.ha.serverList=test-arcadedb-0.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-1.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-2.test-arcadedb.default.svc.cluster.local:2434:2480"
+      - equal: { path: spec.replicas, value: 5 }
+
+  - it: arcadedb.nodenames prefers ha.initialReplicas over autoscaling.minReplicas (#81)
+    set:
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 4
+      autoscaling.maxReplicas: 5
+      arcadedb.ha.initialReplicas: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].command
+          content: "-Darcadedb.ha.serverList=test-arcadedb-0.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-1.test-arcadedb.default.svc.cluster.local:2434:2480,test-arcadedb-2.test-arcadedb.default.svc.cluster.local:2434:2480"
 
   - it: arcadedb.nodenames uses custom rpc port
     set:

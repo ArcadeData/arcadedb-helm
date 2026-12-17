@@ -1,0 +1,29 @@
+{{- if include "arcadedb.ha.leaveOnScaleDown" . }}
+{{- /* Lets the preStop hook tell a scale-down from a restart (#81): read this StatefulSet's replica count, nothing else. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "arcadedb.fullname" . }}-scale
+  labels:
+    {{- include "arcadedb.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    resourceNames: [{{ include "arcadedb.fullname" . }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "arcadedb.fullname" . }}-scale
+  labels:
+    {{- include "arcadedb.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "arcadedb.fullname" . }}-scale
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "arcadedb.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
