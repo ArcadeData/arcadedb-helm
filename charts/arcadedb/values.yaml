@@ -702,3 +702,107 @@ observability:
     readinessRequiresHA: null
     ## @param observability.health.readinessHAMaxLag Max Raft log entries a follower may lag behind commit index and still report Ready (requires readinessRequiresHA)
     readinessHAMaxLag: 100
+
+## @section backup
+## Backups to S3 or any S3-compatible object store (issue #82). Off by default.
+## The server writes each archive to arcadedb.backupDirectory on the pod that took
+## it (the Raft leader on HA), and cannot write to S3 itself. With backup.cronJob
+## enabled, every ArcadeDB pod gets a backup-uploader container that mounts that
+## directory read-only and uploads each new <database>/<name>.zip to
+## s3://<bucket>/<prefix>/<database>/<name>.zip, and a CronJob runs
+## `trigger backup <database>` and waits until the archive is in the bucket. The
+## Job fails (exit code 1) if any backup or upload fails, so the Job status and
+## kube_job_status_failed report failed backups. The uploader also ships the
+## archives of the server's own schedule (arcadedb.backupConfigMap).
+## Retention in the bucket is left to its lifecycle rules (see the chart README);
+## the server prunes its local copies by its own retention policy.
+backup:
+  s3:
+    ## @param backup.s3.bucket Bucket the archives are uploaded to (and restore.source keys are read from). Required by backup.cronJob.
+    bucket: ""
+    ## @param backup.s3.prefix Key prefix inside the bucket ("" = the release name). Archives go to <prefix>/<database>/<archive>.zip.
+    prefix: ""
+    ## @param backup.s3.region AWS region (AWS_REGION). "" = the AWS SDK default chain.
+    region: ""
+    ## @param backup.s3.endpoint Endpoint URL of an S3-compatible store (AWS_ENDPOINT_URL), e.g. http://minio.minio:9000. "" = AWS S3.
+    endpoint: ""
+    credentials:
+      ## Secret holding an access key pair, passed as the AWS_ACCESS_KEY_ID and
+      ## AWS_SECRET_ACCESS_KEY env vars, never as arguments:
+      ##   kubectl create secret generic arcadedb-s3 \
+      ##     --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
+      ## Leave name empty to use IRSA or EKS pod identity instead: annotate the
+      ## chart's ServiceAccount (serviceAccount.annotations, e.g.
+      ## eks.amazonaws.com/role-arn), which the pods and the Jobs run as.
+      secret:
+        ## @param backup.s3.credentials.secret.name Secret with the S3 access key pair ("" = IRSA, pod identity or the node role)
+        name: ""
+        ## @param backup.s3.credentials.secret.accessKeyIdKey Key in the Secret holding the access key id
+        accessKeyIdKey: AWS_ACCESS_KEY_ID
+        ## @param backup.s3.credentials.secret.secretAccessKeyKey Key in the Secret holding the secret access key
+        secretAccessKeyKey: AWS_SECRET_ACCESS_KEY
+  ## The official AWS CLI image, used by the uploader and both Jobs: it talks to
+  ## AWS and S3-compatible stores, picks up IRSA and pod identity on its own, and
+  ## ships curl and a shell. Pinned; bump it on purpose.
+  image:
+    ## @param backup.image.registry Registry of the AWS CLI image
+    registry: docker.io
+    ## @param backup.image.repository Repository of the AWS CLI image
+    repository: amazon/aws-cli
+    ## @param backup.image.tag Tag of the AWS CLI image
+    tag: "2.44.3"
+    ## @param backup.image.pullPolicy Pull policy of the AWS CLI image
+    pullPolicy: IfNotPresent
+  uploader:
+    ## @param backup.uploader.intervalSeconds Seconds between two scans of arcadedb.backupDirectory for new archives
+    intervalSeconds: 30
+    ## @param backup.uploader.resources Resources of the backup-uploader container
+    resources: {}
+  cronJob:
+    ## @param backup.cronJob.enabled Run backups on a schedule and ship them to backup.s3 (adds the backup-uploader container to the pods)
+    enabled: false
+    ## @param backup.cronJob.schedule Cron schedule of the backups
+    schedule: "0 2 * * *"
+    ## @param backup.cronJob.timeZone Time zone of the schedule ("" = the kube-controller-manager's, usually UTC)
+    timeZone: ""
+    ## @param backup.cronJob.databases Databases to back up. Empty = every database on the server.
+    databases: []
+    ## @param backup.cronJob.uploadTimeoutSeconds Seconds to wait for each archive to appear in the bucket before failing
+    uploadTimeoutSeconds: 900
+    ## @param backup.cronJob.backoffLimit Retries of a failed backup Job
+    backoffLimit: 0
+    ## @param backup.cronJob.activeDeadlineSeconds Seconds after which a running backup Job is stopped and failed (null = no limit)
+    activeDeadlineSeconds: null
+    ## @param backup.cronJob.startingDeadlineSeconds Seconds a missed run may still start late (null = no limit)
+    startingDeadlineSeconds: null
+    ## @param backup.cronJob.successfulJobsHistoryLimit Finished Jobs to keep
+    successfulJobsHistoryLimit: 3
+    ## @param backup.cronJob.failedJobsHistoryLimit Failed Jobs to keep
+    failedJobsHistoryLimit: 3
+    ## @param backup.cronJob.resources Resources of the backup Job container
+    resources: {}
+
+## @section restore
+## One-shot Job that restores a backup into a NEW database (issue #82), with
+## `restore database <database> <url>`: the server forwards it to the leader,
+## which downloads the archive, and on HA replicates the database to every node.
+## The database must not exist. Run it with helm upgrade --set restore.enabled=true
+## (plus database and source), then remove the Job with --set restore.enabled=false.
+## The server only downloads from public http(s) hosts unless
+## arcadedb.server.restoreImportAllowLocalUrls is true: an in-cluster store
+## (MinIO) needs that flag in arcadedb.extraCommands, see the chart README.
+restore:
+  ## @param restore.enabled Render the restore Job
+  enabled: false
+  ## @param restore.database Name of the database to create from the backup
+  database: ""
+  ## @param restore.source Archive to restore: a key in backup.s3.bucket (<prefix>/<database>/<archive>.zip), an s3://bucket/key URL (both presigned by the Job), or an http(s) URL used as is
+  source: ""
+  ## @param restore.urlExpirySeconds Lifetime of the presigned URL
+  urlExpirySeconds: 3600
+  ## @param restore.timeoutSeconds Seconds to wait for the server to finish the restore
+  timeoutSeconds: 3600
+  ## @param restore.backoffLimit Retries of a failed restore Job
+  backoffLimit: 0
+  ## @param restore.resources Resources of the restore Job container
+  resources: {}

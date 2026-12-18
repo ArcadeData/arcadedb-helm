@@ -48,6 +48,14 @@ on:
           main one. Needs replicaCount 3 and the jvm flavor.
         type: boolean
         default: false
+      backupTest:
+        description: >-
+          Install with the backup CronJob pointed at an in-cluster S3 store
+          (ci/backup-s3-store.yaml) and run the backup / restore suite (make
+          test-integration-backup, issue #82) after the main one. Needs the jvm
+          flavor.
+        type: boolean
+        default: false
       gremlinPort:
         description: >-
           0 = Gremlin off. Otherwise install with the Gremlin plugin on this port,
@@ -73,7 +81,7 @@ permissions:
 jobs:
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.scaleTest && 45 || 20 }}
+    timeout-minutes: ${{ inputs.scaleTest && 45 || inputs.backupTest && 30 || 20 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,6 +134,15 @@ jobs:
           kubectl create secret generic "$SECRET_NAME" \
             --from-literal=clusterToken="$(openssl rand -hex 32)"
 
+      - name: Deploy S3 test store
+        if: inputs.backupTest
+        run: |
+          kubectl apply -f ci/backup-s3-store.yaml
+          kubectl -n s3 wait --for=condition=complete job/make-bucket --timeout=300s
+          kubectl create secret generic arcadedb-s3 \
+            --from-literal=AWS_ACCESS_KEY_ID=admin \
+            --from-literal=AWS_SECRET_ACCESS_KEY=ci-secret-key
+
       - name: Install chart
         env:
           SECRET_NAME: ${{ inputs.rootPasswordSecret }}
@@ -168,6 +185,21 @@ jobs:
               --set-string 'arcadedb.extraEnvironment[0].value=-Xms256M -Xmx640M'
             )
           fi
+          BACKUP_ARGS=()
+          if [[ "${{ inputs.backupTest }}" == "true" ]]; then
+            # The server refuses to restore from a private address, such as the
+            # in-cluster store, without restoreImportAllowLocalUrls.
+            BACKUP_ARGS+=(
+              --set backup.cronJob.enabled=true
+              --set backup.s3.bucket=arcadedb-backups
+              --set backup.s3.endpoint=http://versitygw.s3:7070
+              --set backup.s3.region=us-east-1
+              --set backup.s3.credentials.secret.name=arcadedb-s3
+              --set backup.uploader.intervalSeconds=5
+              --set backup.cronJob.uploadTimeoutSeconds=60
+              --set 'arcadedb.extraCommands={-Darcadedb.server.mode=production,-Darcadedb.server.restoreImportAllowLocalUrls=true}'
+            )
+          fi
           helm install test-arcadedb charts/arcadedb/ \
             --set replicaCount=${{ inputs.replicaCount }} \
             --set arcadedb.defaultDatabases="" \
@@ -177,6 +209,7 @@ jobs:
             "${CREDENTIALS_ARGS[@]}" \
             "${GREMLIN_ARGS[@]}" \
             "${SCALE_ARGS[@]}" \
+            "${BACKUP_ARGS[@]}" \
             --timeout 5m \
             --wait
 
@@ -194,6 +227,12 @@ jobs:
       - name: Run scaling tests
         if: inputs.scaleTest
         run: make test-integration-scale
+
+      - name: Run backup and restore tests
+        if: inputs.backupTest
+        env:
+          REPLICAS: ${{ inputs.replicaCount }}
+        run: make test-integration-backup
 
       - name: Run Gremlin port tests
         if: inputs.gremlinPort != 0 && inputs.gremlinPortRoute == 'write'

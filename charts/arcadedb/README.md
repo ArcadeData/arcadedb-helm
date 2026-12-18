@@ -317,7 +317,7 @@ mounts the claim.
 |------------------------------|------------------------------------------------------------------------------------------------------|--------|
 | `serviceAccount.create`      | Specifies whether a service account should be created                                                 | `true`  |
 | `serviceAccount.automount`   | Mount the ServiceAccount token into pods. Not needed, keep `false`: the scale-down hook (`arcadedb.ha.leaveOnScaleDown`) mounts its own token. | `false` |
-| `serviceAccount.annotations` | Annotations to add to the service account                                                             | `{}`    |
+| `serviceAccount.annotations` | Annotations to add to the service account (e.g. `eks.amazonaws.com/role-arn` for IRSA, used by the backup and restore Jobs) | `{}`    |
 | `serviceAccount.name`        | The name of the service account to use.                                                               | `""`   |
 
 ### Service
@@ -528,6 +528,51 @@ With autoscaling, prefer `maxUnavailable`: a fixed `minAvailable` equal to the c
 |------------------|-------------------------------------------------|-------|
 | `extraManifests` | Include any amount of extra arbitrary manifests | `{}`  |
 
+### backup
+
+Backups to S3 or any S3-compatible object store, off by default. See [Backups to S3](#backups-to-s3).
+
+| Name                                               | Description                                                                                                       | Value                   |
+|----------------------------------------------------|-------------------------------------------------------------------------------------------------------------------|-------------------------|
+| `backup.s3.bucket`                                 | Bucket the archives are uploaded to, and `restore.source` keys are read from. Required by `backup.cronJob`.       | `""`                    |
+| `backup.s3.prefix`                                 | Key prefix in the bucket (`""` = the release name). Archives go to `<prefix>/<database>/<archive>.zip`.          | `""`                    |
+| `backup.s3.region`                                 | AWS region (`AWS_REGION`). `""` = the AWS SDK default chain.                                                      | `""`                    |
+| `backup.s3.endpoint`                               | Endpoint URL of an S3-compatible store (`AWS_ENDPOINT_URL`), e.g. `http://minio.minio:9000`. `""` = AWS S3.       | `""`                    |
+| `backup.s3.credentials.secret.name`                | Secret holding the S3 access key pair. `""` = IRSA, EKS pod identity or the node role.                           | `""`                    |
+| `backup.s3.credentials.secret.accessKeyIdKey`      | Key in the Secret holding the access key id.                                                                      | `AWS_ACCESS_KEY_ID`     |
+| `backup.s3.credentials.secret.secretAccessKeyKey`  | Key in the Secret holding the secret access key.                                                                  | `AWS_SECRET_ACCESS_KEY` |
+| `backup.image.registry`                            | Registry of the AWS CLI image used by the uploader and both Jobs.                                                 | `docker.io`             |
+| `backup.image.repository`                          | Repository of the AWS CLI image.                                                                                  | `amazon/aws-cli`        |
+| `backup.image.tag`                                 | Tag of the AWS CLI image.                                                                                         | `2.44.3`                |
+| `backup.image.pullPolicy`                          | Pull policy of the AWS CLI image.                                                                                 | `IfNotPresent`          |
+| `backup.uploader.intervalSeconds`                  | Seconds between two scans of `arcadedb.backupDirectory` for new archives.                                         | `30`                    |
+| `backup.uploader.resources`                        | Resources of the `backup-uploader` container.                                                                     | `{}`                    |
+| `backup.cronJob.enabled`                           | Run backups on a schedule and ship them to `backup.s3`. Adds the `backup-uploader` container to the pods.         | `false`                 |
+| `backup.cronJob.schedule`                          | Cron schedule of the backups.                                                                                     | `0 2 * * *`             |
+| `backup.cronJob.timeZone`                          | Time zone of the schedule (`""` = the kube-controller-manager's, usually UTC).                                    | `""`                    |
+| `backup.cronJob.databases`                         | Databases to back up. Empty = every database on the server.                                                       | `[]`                    |
+| `backup.cronJob.uploadTimeoutSeconds`              | Seconds to wait for each archive to appear in the bucket before failing.                                          | `900`                   |
+| `backup.cronJob.backoffLimit`                      | Retries of a failed backup Job.                                                                                   | `0`                     |
+| `backup.cronJob.activeDeadlineSeconds`             | Seconds after which a running backup Job is stopped and failed (`null` = no limit).                               | `null`                  |
+| `backup.cronJob.startingDeadlineSeconds`           | Seconds a missed run may still start late (`null` = no limit).                                                    | `null`                  |
+| `backup.cronJob.successfulJobsHistoryLimit`        | Finished Jobs to keep.                                                                                            | `3`                     |
+| `backup.cronJob.failedJobsHistoryLimit`            | Failed Jobs to keep.                                                                                              | `3`                     |
+| `backup.cronJob.resources`                         | Resources of the backup Job container.                                                                            | `{}`                    |
+
+### restore
+
+One-shot restore Job, off by default. See [Restoring from S3](#restoring-from-s3).
+
+| Name                       | Description                                                                                                                                                   | Value  |
+|----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|--------|
+| `restore.enabled`          | Render the restore Job.                                                                                                                                       | `false`|
+| `restore.database`         | Name of the database to create from the backup. It must not exist.                                                                                            | `""`   |
+| `restore.source`           | Archive to restore: a key in `backup.s3.bucket` (`<prefix>/<database>/<archive>.zip`) or an `s3://bucket/key` URL, both presigned by the Job, or an `http(s)` URL used as is. | `""`   |
+| `restore.urlExpirySeconds` | Lifetime of the presigned URL.                                                                                                                                | `3600` |
+| `restore.timeoutSeconds`   | Seconds to wait for the server to finish the restore.                                                                                                         | `3600` |
+| `restore.backoffLimit`     | Retries of a failed restore Job.                                                                                                                              | `0`    |
+| `restore.resources`        | Resources of the restore Job container.                                                                                                                       | `{}`   |
+
 ## observability
 
 Opt-in, behavior-preserving observability (ArcadeDB 26.7.1+). Every knob below defaults off; existing deployments are unchanged.
@@ -644,6 +689,92 @@ volume, since the root filesystem is read-only:
 
 The directory must be outside `arcadedb.databaseDirectory`, where the server would open it as a database; rendering
 fails otherwise. Backups on a PVC still live in the same cluster and storage as the data: copy them elsewhere for disaster recovery.
+
+### Backups to S3
+
+The server cannot write a backup to S3, and it writes each archive on the pod that took it: the Raft leader on HA
+(the server forwards `trigger backup` there), under `arcadedb.backupDirectory/<database>/`. No HTTP endpoint serves a
+backup file. With `backup.cronJob.enabled=true` the chart therefore adds two pieces:
+
+- a `backup-uploader` container in every ArcadeDB pod. It mounts `arcadedb.backupDirectory` read-only and, every
+  `backup.uploader.intervalSeconds`, uploads each `<database>/<name>.zip` it has not uploaded yet to
+  `s3://<bucket>/<prefix>/<database>/<name>.zip`. The server writes an archive under a `.partial` name and renames it
+  once complete, so only whole archives are uploaded. It also ships the archives of the server's own schedule
+  (`arcadedb.backupConfigMap`). A pod that is recreated uploads the archives still on its volume again, to the same
+  keys;
+- a CronJob that runs `trigger backup <database>` through the HTTP service for every database (or
+  `backup.cronJob.databases`), then waits until the archive is in the bucket. It exits non-zero if any backup or
+  upload fails, so the Job status and `kube_job_status_failed` are the backup success signal: alert on them.
+
+Enabling the CronJob adds a container to the pods, so it restarts them. Run a backup now with
+`kubectl create job --from=cronjob/<fullname>-backup backup-now`.
+
+Credentials:
+
+- **S3**: a Secret with the access key pair, read into the `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` env vars
+  (never arguments), or, with `backup.s3.credentials.secret.name` empty, IRSA or EKS pod identity on the chart's
+  ServiceAccount, which the pods and the Jobs run as:
+
+  ```yaml
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/arcadedb-backup
+  backup:
+    s3:
+      bucket: my-arcadedb-backups
+      region: eu-west-1
+    cronJob:
+      enabled: true
+  ```
+
+  The uploader needs `s3:PutObject` on `<bucket>/<prefix>/*`; the backup Job `s3:GetObject` there (to check the
+  upload; add `s3:ListBucket` on the bucket to get "not found" instead of "forbidden" in its log); the restore Job
+  `s3:GetObject` (its presigned URL carries its permissions).
+- **ArcadeDB**: the Jobs authenticate as `root` with the root password Secret, mounted as a file and sent in a header
+  file, never as an argument. Not with the HA cluster token: a follower forwarding the command to the leader refuses
+  it. If you change the root password on the server, update the Secret too.
+
+Retention: the server prunes its local copies by its own policy (`backupConfigMap`). The chart never deletes from
+the bucket: set a lifecycle rule on the bucket, for example on AWS:
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket my-arcadedb-backups --lifecycle-configuration '{
+  "Rules": [{"ID": "expire-arcadedb-backups", "Status": "Enabled",
+             "Filter": {"Prefix": "my-release/"}, "Expiration": {"Days": 30}}]}'
+```
+
+Keep the local retention shorter than the bucket's: an archive the bucket expired is uploaded again if it is still
+on the volume when its pod is recreated.
+
+### Restoring from S3
+
+`restore.enabled=true` renders a one-shot Job that runs `restore database <restore.database> <url>`. The URL is a
+presigned GET URL for `restore.source` (a key in `backup.s3.bucket`, or `s3://bucket/key`), or `restore.source`
+itself when it is an `http(s)` URL. The server forwards the command to the leader, which downloads the archive into a
+new database; on HA it then creates the database on every node and makes each one install a copy of it, so the
+restored database is replicated cluster-wide when the Job succeeds. The database must not exist: restore under a new
+name, or drop the old one first.
+
+```bash
+helm upgrade my-release arcadedb/arcadedb --reuse-values \
+  --set restore.enabled=true --set restore.database=Universe2 \
+  --set restore.source=my-release/Universe/Universe-backup-20261218-020000123.zip
+kubectl logs -f job/$(kubectl get jobs -l app.kubernetes.io/component=restore -o jsonpath='{.items[0].metadata.name}')
+# afterwards, remove the Job:
+helm upgrade my-release arcadedb/arcadedb --reuse-values --set restore.enabled=false
+```
+
+Set `restore.enabled=false` once the restore is done. The Job is named after a hash of its pod template
+(`<fullname>-restore-<hash>`): a Job cannot be changed, so another restore is another Job, and helm deletes the
+previous one. An upgrade that changes nothing in the Job does not run it again, but one that does (another chart
+version, other `backup.s3` or `restore` values) creates a new Job while `restore.enabled` is still true, and so does
+deleting the Job by hand: that Job runs the restore again and fails, because the database exists.
+
+The server downloads only from public hosts: it refuses private, loopback and link-local addresses, which includes
+an in-cluster store (MinIO) and an S3 interface VPC endpoint. For those, add
+`-Darcadedb.server.restoreImportAllowLocalUrls=true` to `arcadedb.extraCommands` (keeping its other entries). That
+lets any root user make the server read local files and internal URLs through `restore database` and
+`import database`, so prefer a public endpoint or remove the flag after the restore.
 
 ### Upgrading to 26.12.1
 

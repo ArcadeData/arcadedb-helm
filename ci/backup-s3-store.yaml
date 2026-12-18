@@ -1,0 +1,66 @@
+# S3-compatible store for the backup / restore suite (issue #82,
+# ci/integration-test-backup.sh): Versity S3 Gateway on an emptyDir, in the
+# namespace s3, reachable at http://versitygw.s3:7070, with the bucket
+# arcadedb-backups. MinIO no longer publishes container images, so it is not used.
+# Test-only credentials: admin / ci-secret-key.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: s3
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: versitygw
+  namespace: s3
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: versitygw }
+  template:
+    metadata:
+      labels: { app: versitygw }
+    spec:
+      containers:
+        - name: versitygw
+          image: versity/versitygw:v1.12.0
+          args: [--access, admin, --secret, ci-secret-key, --port, ":7070", posix, /data]
+          ports:
+            - containerPort: 7070
+          readinessProbe:
+            tcpSocket: { port: 7070 }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: versitygw
+  namespace: s3
+spec:
+  selector: { app: versitygw }
+  ports:
+    - port: 7070
+      targetPort: 7070
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: make-bucket
+  namespace: s3
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: mb
+          image: amazon/aws-cli:2.44.3
+          args: [s3, mb, s3://arcadedb-backups]
+          env:
+            - { name: AWS_ACCESS_KEY_ID, value: admin }
+            - { name: AWS_SECRET_ACCESS_KEY, value: ci-secret-key }
+            - { name: AWS_REGION, value: us-east-1 }
+            - { name: AWS_ENDPOINT_URL, value: "http://versitygw.s3:7070" }

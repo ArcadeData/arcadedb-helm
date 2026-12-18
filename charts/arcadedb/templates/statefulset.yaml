@@ -4,7 +4,8 @@
 {{- $passwordFromFile := include "arcadedb.credentials.rootPasswordFromFile" . -}}
 {{- $mountClusterToken := include "arcadedb.credentials.mountClusterToken" . -}}
 {{- /* defaulted: helm upgrade --reuse-values from an older release lacks the key */ -}}
-{{- $credentialsDir := trimSuffix "/" (.Values.arcadedb.credentials.mountPath | default "/etc/arcadedb/secrets") -}}
+{{- $credentialsDir := include "arcadedb.credentials.mountPath" . -}}
+{{- $backupUploader := include "arcadedb.backup.enabled" . -}}
 {{- $storage := include "arcadedb.persistence.plan" . | fromJson -}}
 {{- $leaveOnScaleDown := include "arcadedb.ha.leaveOnScaleDown" . -}}
 {{- $scaleTokenDir := "/var/run/secrets/arcadedb-scale" -}}
@@ -275,6 +276,40 @@ spec:
             {{- with .Values.arcadedb.extraEnvironment }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+        {{- if $backupUploader }}
+        {{- /* Issue #82: ships the archives this pod writes to the bucket. */}}
+        {{- $backup := include "arcadedb.backup.values" . | fromYaml }}
+        {{- $uploader := .Values.backup.uploader | default dict }}
+        - name: backup-uploader
+          image: {{ $backup.image }}
+          imagePullPolicy: {{ $backup.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          command:
+            - sh
+            - -c
+            - |
+{{ .Files.Get "files/backup-restore.sh" | trim | indent 14 }}
+          args:
+            - backup-restore
+            - upload
+            - {{ trimSuffix "/" (toString .Values.arcadedb.backupDirectory) }}
+            - {{ printf "s3://%s/%s" $backup.bucket $backup.prefix | trimSuffix "/" }}
+            - {{ toString ($uploader.intervalSeconds | default 30) | quote }}
+            - /tmp/uploaded
+          env:
+            {{- include "arcadedb.backup.env" . | nindent 12 }}
+          {{- with $uploader.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- include "arcadedb.backup.uploaderMounts" . | trim | nindent 12 }}
+            - name: backup-uploader-tmp
+              mountPath: /tmp
+        {{- end }}
       volumes:
         {{- if .Values.arcadedb.backupConfigMap }}
         - name: arcadedb-config-backup-json
@@ -315,6 +350,10 @@ spec:
                     - key: {{ $clusterTokenSecret.key }}
                       path: clusterToken
               {{- end }}
+        {{- end }}
+        {{- if $backupUploader }}
+        - name: backup-uploader-tmp
+          emptyDir: {}
         {{- end }}
         {{- if $leaveOnScaleDown }}
         - name: arcadedb-scale-token

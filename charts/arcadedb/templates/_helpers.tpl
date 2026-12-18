@@ -540,6 +540,10 @@ computed prometheus.io/* scrape annotations. Returns YAML (possibly empty).
   {{- $_ := set $annotations "prometheus.io/port" (printf "%d" $port) -}}
   {{- $_ := set $annotations "prometheus.io/path" (default "/prometheus" $pa.path) -}}
 {{- end -}}
+{{- if include "arcadedb.backup.enabled" . -}}
+  {{- /* kubectl exec / logs without -c keep reaching the server, not the backup-uploader (#82). */ -}}
+  {{- $_ := set $annotations "kubectl.kubernetes.io/default-container" .Chart.Name -}}
+{{- end -}}
 {{- if $annotations -}}
 {{- toYaml $annotations -}}
 {{- end -}}
@@ -982,4 +986,172 @@ subPath: backups
 {{- end }}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Directory the credentials volume is mounted at, defaulted: helm upgrade
+--reuse-values from an older release lacks the key.
+*/}}
+{{- define "arcadedb.credentials.mountPath" -}}
+{{- trimSuffix "/" (.Values.arcadedb.credentials.mountPath | default "/etc/arcadedb/secrets") -}}
+{{- end -}}
+
+{{/*
+Backups to S3 and the restore Job (#82). The backup / restore values, defaulted
+so that helm upgrade --reuse-values from an older release (no `backup` or
+`restore` key) still renders.
+*/}}
+{{- define "arcadedb.backup.values" -}}
+{{- $b := .Values.backup | default dict -}}
+{{- $s3 := $b.s3 | default dict -}}
+{{- $secret := ($s3.credentials | default dict).secret | default dict -}}
+{{- $image := $b.image | default dict -}}
+{{- $prefix := trimAll "/" (toString ($s3.prefix | default .Release.Name)) -}}
+bucket: {{ $s3.bucket | default "" | quote }}
+prefix: {{ $prefix | quote }}
+region: {{ $s3.region | default "" | quote }}
+endpoint: {{ $s3.endpoint | default "" | quote }}
+secretName: {{ $secret.name | default "" | quote }}
+accessKeyIdKey: {{ $secret.accessKeyIdKey | default "AWS_ACCESS_KEY_ID" | quote }}
+secretAccessKeyKey: {{ $secret.secretAccessKeyKey | default "AWS_SECRET_ACCESS_KEY" | quote }}
+image: {{ printf "%s/%s:%s" ($image.registry | default "docker.io") ($image.repository | default "amazon/aws-cli") (toString ($image.tag | default "2.44.3")) | quote }}
+pullPolicy: {{ $image.pullPolicy | default "IfNotPresent" | quote }}
+{{- end -}}
+
+{{/*
+Returns "true" when backup.cronJob is on: the CronJob renders and every pod
+gets the backup-uploader container. Fails when it cannot work.
+*/}}
+{{- define "arcadedb.backup.enabled" -}}
+{{- if ((.Values.backup | default dict).cronJob | default dict).enabled -}}
+{{- if not (include "arcadedb.backup.values" . | fromYaml).bucket -}}
+{{- fail "backup.s3.bucket is required by backup.cronJob.enabled" -}}
+{{- end -}}
+{{- if not .Values.arcadedb.backupDirectory -}}
+{{- fail "backup.cronJob.enabled needs arcadedb.backupDirectory: the uploader ships the archives the server writes there" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+URL of the ArcadeDB HTTP API, through the ClusterIP service. Any pod will do:
+the server forwards trigger backup and restore database to the leader.
+*/}}
+{{- define "arcadedb.backup.serverUrl" -}}
+{{- printf "http://%s-http:%v" (include "arcadedb.fullname" .) .Values.service.http.port -}}
+{{- end -}}
+
+{{/*
+Environment of every container that talks to S3: the access key pair from a
+Secret (absent = IRSA, EKS pod identity or the node's role, found by the AWS
+SDK), region and endpoint, and HOME on the writable /tmp.
+*/}}
+{{- define "arcadedb.backup.env" -}}
+{{- $v := include "arcadedb.backup.values" . | fromYaml -}}
+- name: HOME
+  value: /tmp
+{{- with $v.secretName }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ . }}
+      key: {{ $v.accessKeyIdKey }}
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ . }}
+      key: {{ $v.secretAccessKeyKey }}
+{{- end }}
+{{- with $v.region }}
+- name: AWS_REGION
+  value: {{ . | quote }}
+{{- end }}
+{{- with $v.endpoint }}
+- name: AWS_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The volumeMounts that give the backup-uploader container arcadedb.backupDirectory,
+read-only: the mount the chart adds for it (arcadedb.backups.mount), or the
+volumeMounts entries that cover it.
+*/}}
+{{- define "arcadedb.backup.uploaderMounts" -}}
+{{- $mounts := list -}}
+{{- with (include "arcadedb.backups.mount" . | fromYaml) -}}
+{{- $mounts = append $mounts . -}}
+{{- else -}}
+{{- $dir := trimSuffix "/" (toString .Values.arcadedb.backupDirectory) -}}
+{{- range .Values.volumeMounts -}}
+{{- $mountPath := trimSuffix "/" (toString .mountPath) -}}
+{{- if or (eq $dir $mountPath) (hasPrefix (printf "%s/" $mountPath) $dir) -}}
+{{- $mounts = append $mounts (omit . "readOnly") -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $mounts }}
+- {{ set . "readOnly" true | toYaml | nindent 2 | trim }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Pod-level settings shared by the backup and restore Jobs.
+*/}}
+{{- define "arcadedb.backup.podSpec" -}}
+{{- $v := include "arcadedb.backup.values" .root | fromYaml -}}
+restartPolicy: Never
+serviceAccountName: {{ include "arcadedb.serviceAccountName" .root }}
+{{- with .root.Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .root.Values.podSecurityContext }}
+securityContext:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+containers:
+  - name: {{ .name }}
+    image: {{ $v.image }}
+    imagePullPolicy: {{ $v.pullPolicy }}
+    {{- with .root.Values.securityContext }}
+    securityContext:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    command:
+      - sh
+      - -c
+      - |
+{{ .root.Files.Get "files/backup-restore.sh" | trim | indent 8 }}
+    args:
+      {{- toYaml .args | nindent 6 }}
+    env:
+      {{- include "arcadedb.backup.env" .root | nindent 6 }}
+    {{- with .resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    volumeMounts:
+      - name: arcadedb-credentials
+        mountPath: {{ include "arcadedb.credentials.mountPath" .root }}
+        readOnly: true
+      - name: tmp
+        mountPath: /tmp
+volumes:
+  {{- /*
+    The root password only: the HA cluster token is refused on a request a
+    follower forwards to the leader ("Missing forwarded user"), while Basic
+    credentials are relayed as they are and checked by the leader.
+  */}}
+  {{- $rootPasswordSecret := include "arcadedb.credentials.rootPasswordSecret" .root | fromYaml }}
+  - name: arcadedb-credentials
+    secret:
+      secretName: {{ $rootPasswordSecret.name }}
+      defaultMode: {{ include "arcadedb.credentials.fileMode" .root }}
+      items:
+        - key: {{ $rootPasswordSecret.key }}
+          path: rootPassword
+  - name: tmp
+    emptyDir: {}
 {{- end -}}

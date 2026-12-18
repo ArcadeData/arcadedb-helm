@@ -44,6 +44,9 @@ jobs:
       - name: scale-down preStop script against stub commands
         run: make test-scale-down-leave
 
+      - name: backup and restore script against stub commands
+        run: make test-backup-restore
+
   config-keys:
     runs-on: ubuntu-24.04
     steps:
@@ -116,6 +119,14 @@ jobs:
       rootPasswordSecret: arcadedb-root-password
       rootPasswordFrom: file
       scaleTest: true
+
+  # Backups to S3 and the restore Job (issue #82) on a 3-pod HA release, against
+  # an in-cluster S3 store: the CronJob's archive reaches the bucket (also through
+  # a follower), failures fail the Job, and a restore replicates to every pod.
+  integration-backup:
+    uses: ./.github/workflows/integration-reusable.yml
+    with:
+      backupTest: true
 
   # A single node (issue #56): no HA, so the chart mounts the root password file
   # only, with no cluster token. The suite skips its Raft phases.

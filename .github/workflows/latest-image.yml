@@ -55,6 +55,15 @@ jobs:
       pullPolicy: Always
       scaleTest: true
 
+  # Backups to S3 and the restore Job (issue #82) rely on trigger backup and
+  # restore database being forwarded to the leader.
+  integration-latest-backup:
+    uses: ./.github/workflows/integration-reusable.yml
+    with:
+      imageTag: latest
+      pullPolicy: Always
+      backupTest: true
+
   config-keys-latest:
     runs-on: ubuntu-24.04
     steps:
