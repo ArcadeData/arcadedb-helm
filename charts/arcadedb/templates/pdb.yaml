@@ -1,0 +1,13 @@
+{{- if include "arcadedb.pdb.enabled" . }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "arcadedb.fullname" . }}
+  labels:
+    {{- include "arcadedb.labels" . | nindent 4 }}
+spec:
+  {{- include "arcadedb.pdb.limit" . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "arcadedb.selectorLabels" . | nindent 6 }}
+{{- end }}

@@ -1,0 +1,100 @@
+suite: PodDisruptionBudget
+templates:
+  - pdb.yaml
+release:
+  name: test
+  namespace: default
+tests:
+  - it: is not rendered for a single replica (default)
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: is not rendered for a single replica even when enabled
+    set:
+      replicaCount: 1
+      podDisruptionBudget.enabled: true
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: renders maxUnavailable 1 by default when HA is on
+    set:
+      replicaCount: 3
+    asserts:
+      - hasDocuments: { count: 1 }
+      - isKind: { of: PodDisruptionBudget }
+      - isAPIVersion: { of: policy/v1 }
+      - equal: { path: metadata.name, value: test-arcadedb }
+      - equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: arcadedb
+      - equal: { path: spec.maxUnavailable, value: 1 }
+      - notExists: { path: spec.minAvailable }
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: arcadedb
+            app.kubernetes.io/instance: test
+
+  - it: is not rendered when disabled
+    set:
+      replicaCount: 3
+      podDisruptionBudget.enabled: false
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: honours a custom maxUnavailable
+    set:
+      replicaCount: 5
+      podDisruptionBudget.maxUnavailable: 2
+    asserts:
+      - equal: { path: spec.maxUnavailable, value: 2 }
+      - notExists: { path: spec.minAvailable }
+
+  - it: accepts maxUnavailable 0
+    set:
+      replicaCount: 3
+      podDisruptionBudget.maxUnavailable: 0
+    asserts:
+      - equal: { path: spec.maxUnavailable, value: 0 }
+
+  - it: uses minAvailable alone when only minAvailable is set
+    set:
+      replicaCount: 3
+      podDisruptionBudget.minAvailable: 2
+    asserts:
+      - equal: { path: spec.minAvailable, value: 2 }
+      - notExists: { path: spec.maxUnavailable }
+
+  - it: accepts a percentage for minAvailable
+    set:
+      replicaCount: 3
+      podDisruptionBudget.minAvailable: "51%"
+    asserts:
+      - equal: { path: spec.minAvailable, value: "51%" }
+      - notExists: { path: spec.maxUnavailable }
+
+  - it: fails when both maxUnavailable and minAvailable are set
+    set:
+      replicaCount: 3
+      podDisruptionBudget.maxUnavailable: 1
+      podDisruptionBudget.minAvailable: 2
+    asserts:
+      - failedTemplate:
+          errorMessage: "podDisruptionBudget: set either maxUnavailable or minAvailable, not both"
+
+  - it: renders with autoscaling when maxReplicas > 1
+    set:
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 3
+      autoscaling.maxReplicas: 5
+    asserts:
+      - hasDocuments: { count: 1 }
+      - equal: { path: spec.maxUnavailable, value: 1 }
+
+  - it: is not rendered with autoscaling capped at one replica
+    set:
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 1
+      autoscaling.maxReplicas: 1
+    asserts:
+      - hasDocuments: { count: 0 }

@@ -605,6 +605,38 @@ Same condition the StatefulSet uses to emit the -Darcadedb.ha.* arguments.
 {{- end -}}
 
 {{/*
+Render the PodDisruptionBudget: podDisruptionBudget.enabled, HA on, and more
+than one pod possible. With autoscaling the pod count is bounded by maxReplicas
+(replicaCount is ignored), so a release capped at one pod gets no budget. The
+hpa.yaml quorum guard keeps minReplicas >= 2 whenever maxReplicas >= 2.
+*/}}
+{{- define "arcadedb.pdb.enabled" -}}
+{{- if and .Values.podDisruptionBudget.enabled (include "arcadedb.ha.enabled" .) -}}
+{{- $pods := ternary (int .Values.autoscaling.maxReplicas) (int .Values.replicaCount) (and .Values.autoscaling.enabled true) -}}
+{{- if gt $pods 1 -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+PodDisruptionBudget limit: maxUnavailable or minAvailable as set, maxUnavailable: 1
+when neither is set, render-time failure when both are. 0 and percentages are
+passed through.
+*/}}
+{{- define "arcadedb.pdb.limit" -}}
+{{- $max := .Values.podDisruptionBudget.maxUnavailable -}}
+{{- $min := .Values.podDisruptionBudget.minAvailable -}}
+{{- $hasMax := not (kindIs "invalid" $max) -}}
+{{- $hasMin := not (kindIs "invalid" $min) -}}
+{{- if and $hasMax $hasMin -}}
+{{- fail "podDisruptionBudget: set either maxUnavailable or minAvailable, not both" -}}
+{{- else if $hasMin -}}
+minAvailable: {{ $min }}
+{{- else -}}
+maxUnavailable: {{ $hasMax | ternary $max 1 }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Secret and key holding the root password: the user-supplied one, else the
 chart-generated arcadedb-credentials-secret. Returns YAML {name, key}.
 */}}
