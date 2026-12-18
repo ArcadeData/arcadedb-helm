@@ -1,0 +1,375 @@
+suite: Backup CronJob to S3 and restore Job (#82)
+release:
+  name: test
+  namespace: default
+tests:
+  # --- off by default ------------------------------------------------------
+  - it: renders no CronJob by default
+    templates:
+      - backup-cronjob.yaml
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: renders no restore Job by default
+    templates:
+      - restore-job.yaml
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: adds no uploader container to the pods by default
+    templates:
+      - statefulset.yaml
+    asserts:
+      - lengthEqual: { path: spec.template.spec.containers, count: 1 }
+
+  # --- backup CronJob ------------------------------------------------------
+  - it: the CronJob triggers backups through the HTTP service and waits for the upload
+    templates:
+      - backup-cronjob.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.s3.credentials.secret.name: s3-creds
+      backup.cronJob.enabled: true
+    asserts:
+      - isKind: { of: CronJob }
+      - equal: { path: metadata.name, value: test-arcadedb-backup }
+      - equal: { path: spec.schedule, value: "0 2 * * *" }
+      - equal: { path: spec.concurrencyPolicy, value: Forbid }
+      - equal: { path: spec.jobTemplate.spec.backoffLimit, value: 0 }
+      - equal: { path: spec.jobTemplate.spec.template.spec.restartPolicy, value: Never }
+      - equal: { path: spec.jobTemplate.spec.template.spec.serviceAccountName, value: test-arcadedb }
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: docker.io/amazon/aws-cli:2.44.3
+      - equal: { path: "spec.jobTemplate.spec.template.spec.containers[0].command[0]", value: sh }
+      - equal: { path: "spec.jobTemplate.spec.template.spec.containers[0].command[1]", value: -c }
+      - matchRegex:
+          path: "spec.jobTemplate.spec.template.spec.containers[0].command[2]"
+          pattern: "trigger backup"
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args
+          value: [backup-restore, backup, "http://test-arcadedb-http:2480", /etc/arcadedb/secrets, my-bucket, test, "900"]
+
+  - it: the CronJob backs up only the listed databases when databases is set
+    templates:
+      - backup-cronjob.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.s3.prefix: /prod/arcade/
+      backup.cronJob.enabled: true
+      backup.cronJob.databases: [Universe, Orders]
+      backup.cronJob.uploadTimeoutSeconds: 120
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args
+          value: [backup-restore, backup, "http://test-arcadedb-http:2480", /etc/arcadedb/secrets, my-bucket, prod/arcade, "120", Universe, Orders]
+
+  - it: S3 access keys come from the Secret as env vars, never as arguments
+    templates:
+      - backup-cronjob.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.s3.region: eu-west-1
+      backup.s3.endpoint: http://minio.minio:9000
+      backup.s3.credentials.secret.name: s3-creds
+      backup.cronJob.enabled: true
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: AWS_ACCESS_KEY_ID
+            valueFrom: { secretKeyRef: { name: s3-creds, key: AWS_ACCESS_KEY_ID } }
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: AWS_SECRET_ACCESS_KEY
+            valueFrom: { secretKeyRef: { name: s3-creds, key: AWS_SECRET_ACCESS_KEY } }
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content: { name: AWS_REGION, value: eu-west-1 }
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content: { name: AWS_ENDPOINT_URL, value: "http://minio.minio:9000" }
+
+  - it: without a credentials Secret no key env vars are set, so IRSA or pod identity is used
+    templates:
+      - backup-cronjob.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+    asserts:
+      - notContains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          any: true
+          content: { name: AWS_ACCESS_KEY_ID }
+      - notContains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          any: true
+          content: { name: AWS_ENDPOINT_URL }
+
+  - it: the ServiceAccount the jobs run as carries the IRSA annotation
+    templates:
+      - serviceaccount.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+      serviceAccount.annotations:
+        eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/arcadedb-backup
+    asserts:
+      - equal:
+          path: metadata.annotations["eks.amazonaws.com/role-arn"]
+          value: arn:aws:iam::123456789012:role/arcadedb-backup
+
+  - it: the CronJob mounts the root password file, read-only, on a read-only root filesystem
+    templates:
+      - backup-cronjob.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content: { name: arcadedb-credentials, mountPath: /etc/arcadedb/secrets, readOnly: true }
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          content:
+            name: arcadedb-credentials
+            secret:
+              secretName: arcadedb-credentials-secret
+              defaultMode: 288
+              items:
+                - { key: rootPassword, path: rootPassword }
+      - equal: { path: "spec.jobTemplate.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true }
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          content: { name: tmp, mountPath: /tmp }
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content: { name: HOME, value: /tmp }
+
+  # The cluster token is refused on a command a follower forwards to the leader.
+  - it: on HA the CronJob mounts the root password only, not the cluster token
+    templates:
+      - backup-cronjob.yaml
+    set:
+      replicaCount: 3
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          content:
+            name: arcadedb-credentials
+            secret:
+              secretName: arcadedb-credentials-secret
+              defaultMode: 288
+              items:
+                - { key: rootPassword, path: rootPassword }
+
+  - it: the Jobs read a user-supplied root password Secret
+    templates:
+      - restore-job.yaml
+    set:
+      arcadedb.credentials.rootPassword.secret.name: my-root
+      arcadedb.credentials.rootPassword.secret.key: password
+      restore.enabled: true
+      restore.database: Restored
+      restore.source: https://example.com/universe.zip
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: arcadedb-credentials
+            secret:
+              secretName: my-root
+              defaultMode: 288
+              items:
+                - { key: password, path: rootPassword }
+
+  - it: the CronJob fails the render without a bucket
+    templates:
+      - statefulset.yaml
+    set:
+      backup.cronJob.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "backup.s3.bucket is required by backup.cronJob.enabled"
+
+  - it: the CronJob fails the render when arcadedb.backupDirectory is empty
+    templates:
+      - statefulset.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+      arcadedb.backupDirectory: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "backup.cronJob.enabled needs arcadedb.backupDirectory: the uploader ships the archives the server writes there"
+
+  # --- uploader sidecar ----------------------------------------------------
+  - it: the pods get an uploader container that shares the backup directory mount
+    templates:
+      - statefulset.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.s3.credentials.secret.name: s3-creds
+      backup.cronJob.enabled: true
+    asserts:
+      - lengthEqual: { path: spec.template.spec.containers, count: 2 }
+      - equal: { path: "spec.template.spec.containers[1].name", value: backup-uploader }
+      - equal: { path: "spec.template.spec.containers[1].image", value: docker.io/amazon/aws-cli:2.44.3 }
+      - equal:
+          path: spec.template.spec.containers[1].args
+          value: [backup-restore, upload, /home/arcadedb/backups, s3://my-bucket/test, "30", /tmp/uploaded]
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content: { name: arcadedb-tmp, mountPath: /home/arcadedb/backups, subPath: backups, readOnly: true }
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content: { name: backup-uploader-tmp, mountPath: /tmp }
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: backup-uploader-tmp, emptyDir: {} }
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: AWS_SECRET_ACCESS_KEY
+            valueFrom: { secretKeyRef: { name: s3-creds, key: AWS_SECRET_ACCESS_KEY } }
+      - equal: { path: "spec.template.spec.containers[1].securityContext.readOnlyRootFilesystem", value: true }
+
+  # kubectl exec / logs without -c keep reaching the server, not the uploader.
+  - it: with the uploader the server container stays the default for kubectl
+    templates:
+      - statefulset.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["kubectl.kubernetes.io/default-container"]
+          value: arcadedb
+
+  - it: without the uploader there is no default-container annotation
+    templates:
+      - statefulset.yaml
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["kubectl.kubernetes.io/default-container"]
+
+  - it: the uploader mounts the persisted backups PVC when persistence.backups is on
+    templates:
+      - statefulset.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+      persistence.backups.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content: { name: arcadedb-backups, mountPath: /home/arcadedb/backups, readOnly: true }
+
+  - it: the uploader mounts the user's own volume when a volumeMounts entry covers the backup directory
+    templates:
+      - statefulset.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+      volumeMounts:
+        - { name: arcadedb-data, mountPath: /home/arcadedb/databases }
+        - { name: arcadedb-config, mountPath: /home/arcadedb/config }
+        - { name: my-backups, mountPath: /home/arcadedb/backups }
+      volumes:
+        - { name: my-backups, persistentVolumeClaim: { claimName: shared } }
+        - { name: arcadedb-tmp, emptyDir: {} }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content: { name: my-backups, mountPath: /home/arcadedb/backups, readOnly: true }
+      - notContains:
+          path: spec.template.spec.containers[1].volumeMounts
+          any: true
+          content: { name: arcadedb-data }
+
+  - it: the uploader scan interval and resources are configurable
+    templates:
+      - statefulset.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.cronJob.enabled: true
+      backup.uploader.intervalSeconds: 5
+      backup.uploader.resources: { requests: { cpu: 10m, memory: 64Mi } }
+    asserts:
+      - equal: { path: "spec.template.spec.containers[1].args[4]", value: "5" }
+      - equal: { path: "spec.template.spec.containers[1].resources.requests.memory", value: 64Mi }
+
+  # --- restore Job ---------------------------------------------------------
+  - it: the restore Job restores a bucket key into a new database
+    templates:
+      - restore-job.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      backup.s3.credentials.secret.name: s3-creds
+      restore.enabled: true
+      restore.database: Restored
+      restore.source: test/Universe/Universe-backup-20261218-020000123.zip
+    asserts:
+      - isKind: { of: Job }
+      - matchRegex: { path: metadata.name, pattern: "^test-arcadedb-restore-[0-9a-f]{8}$" }
+      - equal: { path: spec.backoffLimit, value: 0 }
+      - equal: { path: spec.template.spec.restartPolicy, value: Never }
+      - equal: { path: spec.template.spec.serviceAccountName, value: test-arcadedb }
+      - matchRegex:
+          path: "spec.template.spec.containers[0].command[2]"
+          pattern: "restore database"
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [backup-restore, restore, "http://test-arcadedb-http:2480", /etc/arcadedb/secrets, my-bucket, Restored, test/Universe/Universe-backup-20261218-020000123.zip, "3600", "3600"]
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AWS_ACCESS_KEY_ID
+            valueFrom: { secretKeyRef: { name: s3-creds, key: AWS_ACCESS_KEY_ID } }
+
+  - it: the restore Job accepts an http(s) URL without a bucket
+    templates:
+      - restore-job.yaml
+    set:
+      restore.enabled: true
+      restore.database: Restored
+      restore.source: https://example.com/universe.zip
+    asserts:
+      - equal: { path: "spec.template.spec.containers[0].args[4]", value: "" }
+      - equal: { path: "spec.template.spec.containers[0].args[6]", value: "https://example.com/universe.zip" }
+
+  - it: the restore Job fails the render without a database
+    templates:
+      - restore-job.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      restore.enabled: true
+      restore.source: test/Universe/x.zip
+    asserts:
+      - failedTemplate:
+          errorMessage: "restore.enabled needs restore.database (the new database to create) and restore.source"
+
+  - it: the restore Job fails the render for a bucket key without a bucket
+    templates:
+      - restore-job.yaml
+    set:
+      restore.enabled: true
+      restore.database: Restored
+      restore.source: test/Universe/x.zip
+    asserts:
+      - failedTemplate:
+          errorMessage: "restore.source is a bucket key, so backup.s3.bucket is required (or give an s3://, http:// or https:// URL)"
+
+  - it: enabling the restore Job alone does not add the uploader to the pods
+    templates:
+      - statefulset.yaml
+    set:
+      backup.s3.bucket: my-bucket
+      restore.enabled: true
+      restore.database: Restored
+      restore.source: test/Universe/x.zip
+    asserts:
+      - lengthEqual: { path: spec.template.spec.containers, count: 1 }

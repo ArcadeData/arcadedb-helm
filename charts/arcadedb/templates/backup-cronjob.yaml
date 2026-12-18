@@ -1,0 +1,46 @@
+{{- if include "arcadedb.backup.enabled" . }}
+{{- /*
+  Issue #82: backs up the databases on the leader and checks that the archive
+  reached the bucket, uploaded by the backup-uploader container of the pod that
+  wrote it. A failed Job (kube_job_status_failed) is a failed backup.
+*/}}
+{{- $v := include "arcadedb.backup.values" . | fromYaml }}
+{{- $c := .Values.backup.cronJob }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "arcadedb.fullname" . | trunc 45 | trimSuffix "-" }}-backup
+  labels:
+    {{- include "arcadedb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ $c.schedule | default "0 2 * * *" | quote }}
+  {{- with $c.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  {{- with $c.startingDeadlineSeconds }}
+  startingDeadlineSeconds: {{ . }}
+  {{- end }}
+  successfulJobsHistoryLimit: {{ $c.successfulJobsHistoryLimit | default 3 }}
+  failedJobsHistoryLimit: {{ $c.failedJobsHistoryLimit | default 3 }}
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "arcadedb.labels" . | nindent 8 }}
+        app.kubernetes.io/component: backup
+    spec:
+      backoffLimit: {{ $c.backoffLimit | default 0 }}
+      {{- with $c.activeDeadlineSeconds }}
+      activeDeadlineSeconds: {{ . }}
+      {{- end }}
+      template:
+        metadata:
+          labels:
+            {{- include "arcadedb.labels" . | nindent 12 }}
+            app.kubernetes.io/component: backup
+        spec:
+          {{- $args := list "backup-restore" "backup" (include "arcadedb.backup.serverUrl" .) (include "arcadedb.credentials.mountPath" .) $v.bucket $v.prefix (toString ($c.uploadTimeoutSeconds | default 900)) }}
+          {{- $args = concat $args ($c.databases | default list) }}
+          {{- include "arcadedb.backup.podSpec" (dict "root" . "name" "backup" "args" $args "resources" $c.resources) | nindent 10 }}
+{{- end }}

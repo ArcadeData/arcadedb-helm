@@ -1,0 +1,40 @@
+{{- with .Values.restore }}
+{{- if .enabled }}
+{{- $root := $ }}
+{{- /*
+  Issue #82: restores a backup into a NEW database with `restore database`, from
+  a presigned URL of the archive (or an http(s) URL given as is). The server
+  forwards it to the leader, which downloads the archive and replicates the
+  database to every node. The Job is named after a hash of its pod template: a
+  Job's template cannot change, so another restore (or a chart upgrade that
+  changes the Job) is another Job, and helm removes the old one.
+*/}}
+{{- if not (and .database .source) }}
+{{- fail "restore.enabled needs restore.database (the new database to create) and restore.source" }}
+{{- end }}
+{{- $v := include "arcadedb.backup.values" $root | fromYaml }}
+{{- if and (not $v.bucket) (not (regexMatch "^(s3|https?)://" .source)) }}
+{{- fail "restore.source is a bucket key, so backup.s3.bucket is required (or give an s3://, http:// or https:// URL)" }}
+{{- end }}
+{{- $args := list "backup-restore" "restore" (include "arcadedb.backup.serverUrl" $root) (include "arcadedb.credentials.mountPath" $root) $v.bucket .database .source (toString (.urlExpirySeconds | default 3600)) (toString (.timeoutSeconds | default 3600)) }}
+{{- $template := include "arcadedb.backup.podSpec" (dict "root" $root "name" "restore" "args" $args "resources" .resources) }}
+{{- $labels := include "arcadedb.labels" $root }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- /* Hashes the whole pod template, which a Job cannot change: any change makes a new Job. */}}
+  name: {{ include "arcadedb.fullname" $root | trunc 45 | trimSuffix "-" }}-restore-{{ printf "%s\n%s" $labels $template | sha256sum | trunc 8 }}
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: restore
+spec:
+  backoffLimit: {{ .backoffLimit | default 0 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: restore
+    spec:
+      {{- $template | nindent 6 }}
+{{- end }}
+{{- end }}
