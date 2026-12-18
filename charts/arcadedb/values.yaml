@@ -592,6 +592,32 @@ affinity:
                   - arcadedb
           topologyKey: kubernetes.io/hostname
 
+## @param topologySpreadConstraints Pod topology spread constraints, rendered verbatim into the pod spec.
+## Empty by default. For HA across availability zones (one pod per zone with 3 replicas in 3 zones):
+## topologySpreadConstraints:
+##   - maxSkew: 1
+##     topologyKey: topology.kubernetes.io/zone
+##     whenUnsatisfiable: DoNotSchedule
+##     labelSelector:
+##       matchLabels:
+##         app.kubernetes.io/name: arcadedb
+##         app.kubernetes.io/instance: <release name>
+## Zonal volumes (EBS, GCE PD, Azure Disk) pin a pod to the zone of its PVC: if that zone
+## goes down, the pod stays Pending until the zone returns; it is not rescheduled elsewhere.
+topologySpreadConstraints: []
+
+## @section podDisruptionBudget
+podDisruptionBudget:
+  ## @param podDisruptionBudget.enabled Create a PodDisruptionBudget. Only rendered while HA is on
+  ## (replicaCount > 1, or autoscaling with maxReplicas > 1); never for a single pod.
+  enabled: true
+  ## @param podDisruptionBudget.maxUnavailable Pods a voluntary disruption (drain, upgrade) may take down at once.
+  ## Number or percentage. When neither this nor minAvailable is set, 1 is used.
+  maxUnavailable: ~
+  ## @param podDisruptionBudget.minAvailable Pods that must stay available. Number or percentage.
+  ## Setting both maxUnavailable and minAvailable fails the render.
+  minAvailable: ~
+
 ## @param extraManifests Arbitrary extra Kubernetes manifests to include
 extraManifests: {}
 

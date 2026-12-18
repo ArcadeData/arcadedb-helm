@@ -484,6 +484,44 @@ Set the anti-affinity selector scope to arcadedb servers.
 |---------------------------------------------------------------------------------------|-------------|-------|
 | `affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight` |             | `100` |
 
+### topologySpreadConstraints
+
+| Name                        | Description                                                         | Value |
+|-----------------------------|---------------------------------------------------------------------|-------|
+| `topologySpreadConstraints` | Pod topology spread constraints, rendered verbatim into the pod spec. | `[]`  |
+
+To keep an HA release spread across availability zones (one pod per zone with 3 replicas in 3 zones):
+
+```yaml
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: arcadedb
+        app.kubernetes.io/instance: <release name>
+```
+
+The default `affinity` (preferred anti-affinity on `kubernetes.io/hostname`) still applies on top of it.
+Zonal volumes (EBS, GCE PD, Azure Disk) pin a pod to the zone of its PVC: if that zone goes down, the pod stays
+`Pending` until the zone returns and is not rescheduled in another zone. With 3 zones the other two pods keep the
+Raft majority.
+
+### podDisruptionBudget
+
+A PodDisruptionBudget for the server pods, so a node drain or a cluster upgrade cannot evict enough pods at once to
+lose the Raft majority. Rendered only while HA is on (`replicaCount > 1`, or `autoscaling.enabled` with
+`maxReplicas > 1`), never for a single pod.
+
+| Name                                 | Description                                                                                                   | Value  |
+|--------------------------------------|---------------------------------------------------------------------------------------------------------------|--------|
+| `podDisruptionBudget.enabled`        | Create the PodDisruptionBudget while HA is on.                                                                | `true` |
+| `podDisruptionBudget.maxUnavailable` | Pods a voluntary disruption may take down at once (number or percentage). `1` when neither limit is set.      | `~`    |
+| `podDisruptionBudget.minAvailable`   | Pods that must stay available (number or percentage). Setting both `maxUnavailable` and `minAvailable` fails the render. | `~`    |
+
+With autoscaling, prefer `maxUnavailable`: a fixed `minAvailable` equal to the current pod count blocks every drain.
+
 ### extraManifests
 
 | Name             | Description                                     | Value |

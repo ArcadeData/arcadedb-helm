@@ -345,6 +345,10 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
   {{- with concat $storage.claims (.Values.volumeClaimTemplates | default list) }}
   volumeClaimTemplates:
     {{- toYaml . | nindent 4 }}
