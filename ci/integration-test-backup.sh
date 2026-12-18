@@ -74,11 +74,23 @@ wait_job() {
   done
   die "Job $1 did not finish in ${TIMEOUT}s"
 }
-# s3 <args...>: the aws CLI against the test store, from a throwaway pod.
+# s3 <args...>: the aws CLI against the test store, from a throwaway pod. Not `kubectl run --rm -i`: when the
+# image is already on the node the container can exit before the attach, and its output is lost. The pod runs
+# to completion first, then its log is read, and the CLI's own exit status is returned.
 s3() {
-  k run "s3-$RANDOM" --rm -i --quiet --restart=Never --image=amazon/aws-cli:2.44.3 \
+  local pod="s3-$RANDOM" phase deadline=$(( SECONDS + TIMEOUT ))
+  k run "$pod" --restart=Never --image=amazon/aws-cli:2.44.3 \
     --env=AWS_ACCESS_KEY_ID=admin --env=AWS_SECRET_ACCESS_KEY=ci-secret-key \
-    --env=AWS_REGION=us-east-1 --env=AWS_ENDPOINT_URL=http://versitygw.s3:7070 -- "$@"
+    --env=AWS_REGION=us-east-1 --env=AWS_ENDPOINT_URL=http://versitygw.s3:7070 -- "$@" >/dev/null
+  while :; do
+    phase=$(k get pod "$pod" -o jsonpath='{.status.phase}')
+    [[ "$phase" == Succeeded || "$phase" == Failed ]] && break
+    (( SECONDS < deadline )) || { k delete pod "$pod" --wait=false >/dev/null; die "s3 $*: pod did not finish in ${TIMEOUT}s"; }
+    sleep 1
+  done
+  k logs "$pod"
+  k delete pod "$pod" --wait=false >/dev/null
+  [[ "$phase" == Succeeded ]]
 }
 
 echo "==> 1. a backup Job ships the archive to the bucket"
@@ -92,7 +104,8 @@ wait_job backup-ok complete
 k logs job/backup-ok
 key=$(k logs job/backup-ok | sed -n "s#^backup: $DB: s3://$BUCKET/##p")
 [[ "$key" == "$PREFIX/$DB/$DB-backup-"*.zip ]] || die "unexpected object key '$key'"
-s3 s3 ls "s3://$BUCKET/$PREFIX/$DB/" | grep -q "${key##*/}" || die "$key is not in the bucket"
+listing=$(s3 s3 ls "s3://$BUCKET/$PREFIX/$DB/") || die "cannot list s3://$BUCKET/$PREFIX/$DB/: $listing"
+[[ "$listing" == *"${key##*/}"* ]] || die "$key is not in the bucket; listing: $listing"
 echo "    s3://$BUCKET/$key"
 
 if (( REPLICAS > 1 )); then
