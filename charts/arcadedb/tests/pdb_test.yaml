@@ -35,6 +35,23 @@ tests:
             app.kubernetes.io/name: arcadedb
             app.kubernetes.io/instance: test
 
+  # helm upgrade --reuse-values from a chart without podDisruptionBudget: the
+  # value has no default at all, and the budget must render as on a fresh install.
+  - it: renders maxUnavailable 1 when podDisruptionBudget is missing (upgrade with --reuse-values)
+    set:
+      replicaCount: 3
+      podDisruptionBudget: null
+    asserts:
+      - hasDocuments: { count: 1 }
+      - equal: { path: spec.maxUnavailable, value: 1 }
+      - notExists: { path: spec.minAvailable }
+
+  - it: is not rendered for a single replica when podDisruptionBudget is missing
+    set:
+      podDisruptionBudget: null
+    asserts:
+      - hasDocuments: { count: 0 }
+
   - it: is not rendered when disabled
     set:
       replicaCount: 3

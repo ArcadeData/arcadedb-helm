@@ -2,7 +2,7 @@ HELM ?= helm
 CHART_DIR := charts/arcadedb
 HELM_UNITTEST_VERSION := 0.5.2
 
-.PHONY: help lint test-unit test-config-seed test-scale-down-leave test-backup-restore test-config-keys test-integration test-integration-scale test-integration-backup test-integration-gremlin test-integration-gremlin-external test plugin-install
+.PHONY: help lint test-unit test-config-seed test-scale-down-leave test-backup-restore test-reuse-values test-config-keys test-integration test-integration-scale test-integration-backup test-integration-gremlin test-integration-gremlin-external test plugin-install
 
 help:
 	@echo "Targets:"
@@ -11,6 +11,7 @@ help:
 	@echo "  make test-config-seed  Run the config-seed init container script against sample files"
 	@echo "  make test-scale-down-leave  Run the preStop script against stub API and server commands"
 	@echo "  make test-backup-restore  Run the backup / restore script against stub server, S3 and sleep commands"
+	@echo "  make test-reuse-values  Render the chart with the last release's values (helm upgrade --reuse-values)"
 	@echo "  make test-config-keys  Check rendered -Darcadedb.* keys against the server image (needs docker)"
 	@echo "  make test-integration  Run kind-based integration tests"
 	@echo "  make test-integration-scale  Scale an installed 3-replica release up and down under load"
@@ -47,6 +48,9 @@ test-scale-down-leave:
 test-backup-restore:
 	bash ci/test-backup-restore.sh
 
+test-reuse-values:
+	HELM=$(HELM) bash ci/test-reuse-values.sh
+
 test-config-keys:
 	bash ci/check-config-keys.sh
 
@@ -74,4 +78,4 @@ test-integration-gremlin:
 test-integration-gremlin-external:
 	bash ci/integration-test-gremlin-external.sh
 
-test: lint test-unit test-config-seed test-scale-down-leave test-backup-restore test-config-keys test-integration
+test: lint test-unit test-config-seed test-scale-down-leave test-backup-restore test-reuse-values test-config-keys test-integration

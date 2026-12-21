@@ -613,9 +613,13 @@ Render the PodDisruptionBudget: podDisruptionBudget.enabled, HA on, and more
 than one pod possible. With autoscaling the pod count is bounded by maxReplicas
 (replicaCount is ignored), so a release capped at one pod gets no budget. The
 hpa.yaml quorum guard keeps minReplicas >= 2 whenever maxReplicas >= 2.
+podDisruptionBudget can be missing altogether (helm upgrade --reuse-values from
+a chart without it): it then defaults as in values.yaml, enabled with
+maxUnavailable 1.
 */}}
 {{- define "arcadedb.pdb.enabled" -}}
-{{- if and .Values.podDisruptionBudget.enabled (include "arcadedb.ha.enabled" .) -}}
+{{- $pdb := .Values.podDisruptionBudget | default dict -}}
+{{- if and (hasKey $pdb "enabled" | ternary $pdb.enabled true) (include "arcadedb.ha.enabled" .) -}}
 {{- $pods := ternary (int .Values.autoscaling.maxReplicas) (int .Values.replicaCount) (and .Values.autoscaling.enabled true) -}}
 {{- if gt $pods 1 -}}true{{- end -}}
 {{- end -}}
@@ -627,8 +631,9 @@ when neither is set, render-time failure when both are. 0 and percentages are
 passed through.
 */}}
 {{- define "arcadedb.pdb.limit" -}}
-{{- $max := .Values.podDisruptionBudget.maxUnavailable -}}
-{{- $min := .Values.podDisruptionBudget.minAvailable -}}
+{{- $pdb := .Values.podDisruptionBudget | default dict -}}
+{{- $max := $pdb.maxUnavailable -}}
+{{- $min := $pdb.minAvailable -}}
 {{- $hasMax := not (kindIs "invalid" $max) -}}
 {{- $hasMin := not (kindIs "invalid" $min) -}}
 {{- if and $hasMax $hasMin -}}
