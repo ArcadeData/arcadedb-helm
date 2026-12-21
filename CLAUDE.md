@@ -17,6 +17,7 @@ make lint               # helm lint
 make test-unit          # helm-unittest suites + ci/check-failed-template.sh (installs plugin 0.5.2 if needed)
 make test-config-seed   # runs files/config-seed.sh against sample files
 make test-scale-down-leave  # runs files/scale-down-leave.sh against stub API/server commands
+make test-reuse-values  # renders the chart with the newest arcadedb-* tag's values.yaml, as helm upgrade --reuse-values does
 make test-config-keys   # rendered -Darcadedb.* keys exist in the server image (Docker; IMAGE_TAG=... to pick another)
 make test-integration   # kind end-to-end suite (ci/integration-test.sh) against an ALREADY INSTALLED release
 make test               # all of the above
@@ -48,6 +49,7 @@ Running the kind suite locally:
 - Unit tests: `charts/arcadedb/tests/*_test.yaml` (helm-unittest 0.5.2, pinned in `Makefile`). `failedTemplate` assertions **must** use an exact `errorMessage`; `errorPattern` is silently ignored by 0.5.2 and a bare `failedTemplate` passes on any failure. `ci/check-failed-template.sh` enforces this and runs `tests/negative-control/`, where every assertion must fail.
 - New `-Darcadedb.*` flags or env vars named after setting keys must exist in the server's `GlobalConfiguration` (`make test-config-keys`); the server ignores unknown keys silently. Exceptions go in `ci/config-keys-allowlist.txt` with a tracking issue.
 - Each credential/Gremlin route has its own CI job in `.github/workflows/lint.yml`, all calling `integration-reusable.yml` with inputs. `latest-image.yml` runs the same suite weekly against `arcadedata/arcadedb:latest` as a blocking pre-release guard. A new route usually needs a job in both.
+- A template must not read a field of a value the last release did not have (`.Values.newThing.enabled`): `helm upgrade --reuse-values` gives it no default, and the upgrade fails with a nil pointer. Read it through `| default dict` (`make test-reuse-values` catches this).
 - When adding a value, document it in `values.yaml` (`## @param` comments) and in the hand-maintained `charts/arcadedb/README.md` parameter tables.
 
 ## Releases

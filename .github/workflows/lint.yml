@@ -47,6 +47,9 @@ jobs:
       - name: backup and restore script against stub commands
         run: make test-backup-restore
 
+      - name: render with the last release's values (helm upgrade --reuse-values)
+        run: make test-reuse-values
+
   config-keys:
     runs-on: ubuntu-24.04
     steps:
